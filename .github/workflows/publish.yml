@@ -51,5 +51,5 @@ jobs:
           if [ "$CURRENT" = "$PUBLISHED" ]; then
             echo "Version $CURRENT already published, skipping."
           else
-            npm publish --provenance --access public
+            npm publish --access public
           fi
