@@ -1,0 +1,55 @@
+{
+  "name": "@moonpay/wdk-protocol-swidge-moonpay-trade",
+  "version": "0.1.0",
+  "description": "WDK Swidge protocol implementation for MoonPay Trade",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.mjs"
+    }
+  },
+  "main": "./dist/index.mjs",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "README.md",
+    "CHANGELOG.md",
+    "SECURITY.md",
+    "examples"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/swaps-xyz/wdk-protocol-swidge-moonpay-trade"
+  },
+  "homepage": "https://github.com/swaps-xyz/wdk-protocol-swidge-moonpay-trade",
+  "keywords": [
+    "wdk",
+    "swidge",
+    "moonpay",
+    "swap",
+    "bridge",
+    "tether"
+  ],
+  "scripts": {
+    "build": "tsup && tsc --project tsconfig.build.json",
+    "dev": "tsup --watch",
+    "check-types": "tsc --noEmit",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "@decent.xyz/box-common": "5.0.130",
+    "@tetherto/wdk-wallet": "1.0.0-beta.9",
+    "viem": "2.54.6"
+  },
+  "devDependencies": {
+    "@types/node": "24.13.3",
+    "@vitest/coverage-v8": "4.1.10",
+    "tsup": "8.5.1",
+    "typescript": "5.9.3",
+    "vitest": "4.1.10"
+  }
+}
