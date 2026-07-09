@@ -95,7 +95,7 @@ export interface MoonPayTradeConfig {
  * ```js
  * import MoonPayTradeSwidgeProtocol from '@moonpay/wdk-protocol-swidge-moonpay-trade';
  *
- * const protocol = new MoonPayTradeSwidgeProtocol(account, { apiKey: process.env.BOX_API_KEY });
+ * const protocol = new MoonPayTradeSwidgeProtocol(account, { apiKey: process.env.SWAPS_XYZ_KEY });
  * const quote = await protocol.quoteSwidge({ fromToken: '1:0x...', toToken: '10:0x...', fromTokenAmount: 1000000n });
  * const result = await protocol.swidge({ fromToken: '1:0x...', toToken: '10:0x...', fromTokenAmount: 1000000n });
  * const status = await protocol.getSwidgeStatus(result.id);

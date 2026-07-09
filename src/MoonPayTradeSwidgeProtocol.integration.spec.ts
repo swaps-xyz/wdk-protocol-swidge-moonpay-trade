@@ -21,15 +21,15 @@
  *   3. Set env vars — either export them in the shell or put them in
  *        packages/wdk-protocol-swidge-moonpay-trade/.env
  *        (this file loads .env itself; vitest does not auto-load it):
- *        BOX_API_KEY=<your-key>
+ *        SWAPS_XYZ_KEY=<your-key>
  *        BOX_API_BASE_URL=http://localhost:4000   # or testnet URL
  *        TEST_WALLET_ADDRESS=0x<address>          # any valid address; no funds needed
  *
  * Run:
- *   BOX_API_KEY=<key> pnpm test
+ *   SWAPS_XYZ_KEY=<key> pnpm test
  *   (or set vars in .env — loaded below at module evaluation time)
  *
- * The entire suite is skipped when BOX_API_KEY is not set.
+ * The entire suite is skipped when SWAPS_XYZ_KEY is not set.
  */
 
 import { existsSync, readFileSync } from 'node:fs';
@@ -78,13 +78,13 @@ const testAccount = {
 };
 
 const protocol = new MoonPayTradeSwidgeProtocol(testAccount as never, {
-  apiKey: process.env.BOX_API_KEY ?? '',
+  apiKey: process.env.SWAPS_XYZ_KEY ?? '',
   baseUrl: process.env.BOX_API_BASE_URL ?? 'http://localhost:4000',
 });
 
 // ─── Discovery ────────────────────────────────────────────────────────────────
 
-describe.skipIf(!process.env.BOX_API_KEY)(
+describe.skipIf(!process.env.SWAPS_XYZ_KEY)(
   'integration — getSupportedChains',
   { timeout: 30_000 },
   () => {
@@ -107,7 +107,7 @@ describe.skipIf(!process.env.BOX_API_KEY)(
   }
 );
 
-describe.skipIf(!process.env.BOX_API_KEY)(
+describe.skipIf(!process.env.SWAPS_XYZ_KEY)(
   'integration — getSupportedTokens',
   { timeout: 30_000 },
   () => {
@@ -150,7 +150,7 @@ const FROM_TOKEN = process.env.TEST_FROM_TOKEN ?? DEFAULT_FROM_TOKEN;
 const TO_TOKEN = process.env.TEST_TO_TOKEN ?? DEFAULT_TO_TOKEN;
 const FROM_AMOUNT = BigInt(process.env.TEST_FROM_AMOUNT ?? DEFAULT_FROM_AMOUNT);
 
-describe.skipIf(!process.env.BOX_API_KEY)('integration — quoteSwidge', { timeout: 30_000 }, () => {
+describe.skipIf(!process.env.SWAPS_XYZ_KEY)('integration — quoteSwidge', { timeout: 30_000 }, () => {
   it('returns a valid SwidgeQuote with non-empty fees and bigint amounts', async () => {
     const quote = await protocol.quoteSwidge({
       fromToken: FROM_TOKEN,
@@ -172,7 +172,7 @@ describe.skipIf(!process.env.BOX_API_KEY)('integration — quoteSwidge', { timeo
   });
 });
 
-describe.skipIf(!process.env.BOX_API_KEY)('integration — swidge + getSwidgeStatus', () => {
+describe.skipIf(!process.env.SWAPS_XYZ_KEY)('integration — swidge + getSwidgeStatus', () => {
   // Allow up to 60s: postSwap + up to 5 retries × 3s delay + network latency
   it('creates a tracked swap and returns a valid status', async () => {
     const fromTokenAmount = FROM_AMOUNT;

@@ -18,7 +18,7 @@ npm install @moonpay/wdk-protocol-swidge-moonpay-trade
 import MoonPayTradeSwidgeProtocol from '@moonpay/wdk-protocol-swidge-moonpay-trade';
 
 const protocol = new MoonPayTradeSwidgeProtocol(account, {
-  apiKey: process.env.BOX_API_KEY,
+  apiKey: process.env.SWAPS_XYZ_KEY,
 });
 
 // Discover supported tokens

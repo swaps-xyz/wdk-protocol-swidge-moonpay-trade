@@ -4,7 +4,7 @@
  * Prerequisites:
  *   1. npm run build
  *   2. Set env vars in .env (or export them):
- *        BOX_API_KEY=<your-key>
+ *        SWAPS_XYZ_KEY=<your-key>
  *        BOX_API_BASE_URL=http://localhost:4000   # or omit for production
  *        TEST_WALLET_ADDRESS=0x<address>          # required for swidge
  *
@@ -31,15 +31,15 @@ if (existsSync(envPath)) {
   }
 }
 
-if (!process.env.BOX_API_KEY) {
-  console.error('BOX_API_KEY is required');
+if (!process.env.SWAPS_XYZ_KEY) {
+  console.error('SWAPS_XYZ_KEY is required');
   process.exit(1);
 }
 
 // ─── Discovery-only protocol (no account required for quotes) ─────────────────
 
 const protocol = new MoonPayTradeSwidgeProtocol(undefined, {
-  apiKey: process.env.BOX_API_KEY,
+  apiKey: process.env.SWAPS_XYZ_KEY,
   baseUrl: process.env.BOX_API_BASE_URL,
 });
 
@@ -80,7 +80,7 @@ const account = {
 };
 
 const e2eProtocol = new MoonPayTradeSwidgeProtocol(account, {
-  apiKey: process.env.BOX_API_KEY,
+  apiKey: process.env.SWAPS_XYZ_KEY,
   baseUrl: process.env.BOX_API_BASE_URL,
 });
 
