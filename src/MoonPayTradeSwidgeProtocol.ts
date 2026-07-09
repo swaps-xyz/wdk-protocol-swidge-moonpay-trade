@@ -48,7 +48,7 @@ import {
   toSwidgeSupportedToken,
 } from './mappers.js';
 
-const DEFAULT_BASE_URL = 'https://box-v2.api.decent.xyz';
+const DEFAULT_BASE_URL = 'https://api-v2.swaps.xyz';
 const DEFAULT_SLIPPAGE = 0.005; // 50 bps
 const DEFAULT_DECIMALS = 18; // fallback for unknown tokens
 const DEFAULT_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
@@ -64,7 +64,7 @@ export interface MoonPayTradeConfig {
   apiKey: string;
   /**
    * Base URL for SwapsXYZ API requests.
-   * @default https://box-v2.api.decent.xyz
+   * @default https://api-v2.swaps.xyz
    */
   baseUrl?: string;
   /**

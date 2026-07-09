@@ -55,7 +55,7 @@ const tokens = await protocol.getSupportedTokens({ fromChain: 1 });
 | Option | Type | Required | Default | Description |
 |---|---|---|---|---|
 | `apiKey` | `string` | ✅ | — | `x-api-key` credential for SwapsXYZ API |
-| `baseUrl` | `string` | | `https://box-v2.api.decent.xyz` | SwapsXYZ API base URL |
+| `baseUrl` | `string` | | `https://api-v2.swaps.xyz` | SwapsXYZ API base URL |
 | `maxProtocolFeeBps` | `number \| bigint` | | — | Reject swidge if protocol fee exceeds this bps |
 | `maxNetworkFeeBps` | `number \| bigint` | | — | Reject swidge if network fee exceeds this bps |
 | `cacheTtlMs` | `number` | | `600000` (10 min) | Token/chain list cache TTL. Set `0` to disable. |
