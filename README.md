@@ -4,7 +4,7 @@
 [![npm](https://img.shields.io/npm/v/@moonpay/wdk-protocol-swidge-moonpay-trade)](https://www.npmjs.com/package/@moonpay/wdk-protocol-swidge-moonpay-trade)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
 
-WDK Swidge protocol module for MoonPay Trade. Implements [`ISwidgeProtocol`](https://github.com/tetherto/wdk-wallet/blob/main/src/protocols/swidge-protocol.js) from `@tetherto/wdk-wallet` v1.0.0-beta.9, wrapping MoonPay's box-api swap and bridge infrastructure.
+WDK Swidge protocol module for MoonPay Trade. Implements [`ISwidgeProtocol`](https://github.com/tetherto/wdk-wallet/blob/main/src/protocols/swidge-protocol.js) from `@tetherto/wdk-wallet` v1.0.0-beta.9, wrapping MoonPay's SwapsXYZ API swap and bridge infrastructure.
 
 ## Installation
 
@@ -54,15 +54,15 @@ const tokens = await protocol.getSupportedTokens({ fromChain: 1 });
 
 | Option | Type | Required | Default | Description |
 |---|---|---|---|---|
-| `apiKey` | `string` | ✅ | — | `x-api-key` credential for box-api |
-| `baseUrl` | `string` | | `https://box-v2.api.decent.xyz` | box-api base URL |
+| `apiKey` | `string` | ✅ | — | `x-api-key` credential for SwapsXYZ API |
+| `baseUrl` | `string` | | `https://box-v2.api.decent.xyz` | SwapsXYZ API base URL |
 | `maxProtocolFeeBps` | `number \| bigint` | | — | Reject swidge if protocol fee exceeds this bps |
 | `maxNetworkFeeBps` | `number \| bigint` | | — | Reject swidge if network fee exceeds this bps |
 | `cacheTtlMs` | `number` | | `600000` (10 min) | Token/chain list cache TTL. Set `0` to disable. |
 
 ## Status mapping
 
-| box-api status | `SwidgeStatus` |
+| SwapsXYZ API status | `SwidgeStatus` |
 |---|---|
 | `pending`, `submitted`, `approval_*`, `payout_created` | `pending` |
 | `success`, `completed` | `completed` |
@@ -74,7 +74,7 @@ const tokens = await protocol.getSupportedTokens({ fromChain: 1 });
 
 ## Fee mapping
 
-| box-api field | `SwidgeFeeType` | Notes |
+| SwapsXYZ API field | `SwidgeFeeType` | Notes |
 |---|---|---|
 | `applicationFee` + `protocolFee` | `protocol` | MoonPay spread + underlying protocol fee (both summed) |
 | `bridgeFee` | `network` | Gas / bridge infrastructure cost |
@@ -85,13 +85,13 @@ const tokens = await protocol.getSupportedTokens({ fromChain: 1 });
 |---|---|
 | `AccountRequiredError` | `swidge()` called without a full `IWalletAccount` |
 | `FeeLimitExceededError` | Fee guard (`maxProtocolFeeBps` / `maxNetworkFeeBps`) exceeded; `.feeType`, `.actualBps`, `.limitBps` available |
-| `ProviderApiError` | box-api returns a non-2xx response; `.endpoint`, `.status`, `.responseBody` available |
+| `ProviderApiError` | SwapsXYZ API returns a non-2xx response; `.endpoint`, `.status`, `.responseBody` available |
 | `UnknownStatusError` | `getSwidgeStatus()` receives an unrecognised status string; `.rawStatus` available |
 | `InvalidTokenIdError` | Token identifier is not in `"<chainId>:<address>"` format; `.tokenId` available |
 
 ## Supported chains and tokens
 
-Chains and tokens are dynamically discovered from the box-api at runtime:
+Chains and tokens are dynamically discovered from the SwapsXYZ API at runtime:
 
 ```js
 const chains = await protocol.getSupportedChains(); // all chains

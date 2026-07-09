@@ -60,10 +60,10 @@ const _chainCache = new Map<string, { data: GetChainListItem[]; exp: number }>()
 
 /** Configuration passed to the MoonPayTradeSwidgeProtocol constructor. */
 export interface MoonPayTradeConfig {
-  /** Required. The `x-api-key` credential for box-api. */
+  /** Required. The `x-api-key` credential for SwapsXYZ API. */
   apiKey: string;
   /**
-   * Base URL for box-api requests.
+   * Base URL for SwapsXYZ API requests.
    * @default https://box-v2.api.decent.xyz
    */
   baseUrl?: string;
@@ -86,7 +86,7 @@ export interface MoonPayTradeConfig {
 }
 
 /**
- * WDK Swidge protocol implementation for MoonPay Trade (box-api).
+ * WDK Swidge protocol implementation for MoonPay Trade (SwapsXYZ API).
  *
  * Token identifiers use the format `"<chainId>:<tokenAddress>"`,
  * e.g. `"1:0xdAC17F958D2ee523a2206206994597C13D831ec7"` for USDT on Ethereum.
@@ -112,7 +112,7 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
    * @param account - Wallet account. Pass `IWalletAccount` for full access (required by
    *   `swidge`), `IWalletAccountReadOnly` for quote/status/discovery only, or `undefined`
    *   for quote and discovery only.
-   * @param config - Provider configuration including the required box-api key.
+   * @param config - Provider configuration including the required SwapsXYZ API key.
    */
   constructor(
     account: IWalletAccount | IWalletAccountReadOnly | undefined,
@@ -202,7 +202,7 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
    * @returns Quote including `fromTokenAmount`, `toTokenAmount`, `toTokenAmountMin`, and
    *   a non-empty `fees` array.
    * @throws {InvalidTokenIdError} If `fromToken` or `toToken` is not in `"<chainId>:<address>"` format.
-   * @throws {ProviderApiError} If the box-api request fails.
+   * @throws {ProviderApiError} If the SwapsXYZ API request fails.
    */
   override async quoteSwidge(options: SwidgeOptions): Promise<SwidgeQuote> {
     const { chainId: srcChainId, address: srcToken } = parseTokenId(options.fromToken);
@@ -237,7 +237,7 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
    * @throws {AccountRequiredError} If no account or a read-only account was given at construction.
    * @throws {FeeLimitExceededError} If a fee guard is exceeded.
    * @throws {InvalidTokenIdError} If `fromToken` or `toToken` is not in `"<chainId>:<address>"` format.
-   * @throws {ProviderApiError} If a box-api request fails.
+   * @throws {ProviderApiError} If a SwapsXYZ API request fails.
    */
   override async swidge(
     options: SwidgeOptions,
@@ -336,7 +336,7 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
    * @param _options - Optional chain hints (currently unused).
    * @returns Current status and any associated on-chain transaction hashes.
    * @throws {UnknownStatusError} If the provider returns an unrecognised status.
-   * @throws {ProviderApiError} If the box-api request fails or the id is not found.
+   * @throws {ProviderApiError} If the SwapsXYZ API request fails or the id is not found.
    */
   override async getSwidgeStatus(
     id: string,

@@ -146,7 +146,7 @@ export type { GetQuoteResponse, GetStatusResponse, PostQuoteResponse, PostSwapRe
 
 /**
  * The getQuote response uses serialised bigint strings (not decimal) in Payment.amount
- * because box-api normalises Payment.amount via bigintToStringSerializer.
+ * because SwapsXYZ API normalises Payment.amount via bigintToStringSerializer.
  * amountToBigInt handles the integer-or-truncated-decimal form.
  */
 function paymentAmountToBigInt(amount: string): bigint {

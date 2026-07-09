@@ -13,16 +13,16 @@
 // limitations under the License.
 
 /**
- * Integration tests — exercise the full API against a real box-api instance.
+ * Integration tests — exercise the full API against a real SwapsXYZ API instance.
  *
  * Prerequisites:
  *   1. Build the package:        pnpm build
- *   2. Start local box-api:      pnpm dev  (from monorepo root, runs on :4000)
+ *   2. Start local SwapsXYZ API:      pnpm dev  (from monorepo root, runs on :4000)
  *   3. Set env vars — either export them in the shell or put them in
  *        packages/wdk-protocol-swidge-moonpay-trade/.env
  *        (this file loads .env itself; vitest does not auto-load it):
  *        SWAPS_XYZ_KEY=<your-key>
- *        BOX_API_BASE_URL=http://localhost:4000   # or testnet URL
+ *        SWAPS_XYZ_BASE_URL=http://localhost:4000   # or testnet URL
  *        TEST_WALLET_ADDRESS=0x<address>          # any valid address; no funds needed
  *
  * Run:
@@ -79,7 +79,7 @@ const testAccount = {
 
 const protocol = new MoonPayTradeSwidgeProtocol(testAccount as never, {
   apiKey: process.env.SWAPS_XYZ_KEY ?? '',
-  baseUrl: process.env.BOX_API_BASE_URL ?? 'http://localhost:4000',
+  baseUrl: process.env.SWAPS_XYZ_BASE_URL ?? 'http://localhost:4000',
 });
 
 // ─── Discovery ────────────────────────────────────────────────────────────────

@@ -5,7 +5,7 @@
  *   1. npm run build
  *   2. Set env vars in .env (or export them):
  *        SWAPS_XYZ_KEY=<your-key>
- *        BOX_API_BASE_URL=http://localhost:4000   # or omit for production
+ *        SWAPS_XYZ_BASE_URL=http://localhost:4000   # or omit for production
  *        TEST_WALLET_ADDRESS=0x<address>          # required for swidge
  *
  * Run:
@@ -40,7 +40,7 @@ if (!process.env.SWAPS_XYZ_KEY) {
 
 const protocol = new MoonPayTradeSwidgeProtocol(undefined, {
   apiKey: process.env.SWAPS_XYZ_KEY,
-  baseUrl: process.env.BOX_API_BASE_URL,
+  baseUrl: process.env.SWAPS_XYZ_BASE_URL,
 });
 
 console.log('\n── Supported chains (sample) ────────────────────────────────');
@@ -81,7 +81,7 @@ const account = {
 
 const e2eProtocol = new MoonPayTradeSwidgeProtocol(account, {
   apiKey: process.env.SWAPS_XYZ_KEY,
-  baseUrl: process.env.BOX_API_BASE_URL,
+  baseUrl: process.env.SWAPS_XYZ_BASE_URL,
 });
 
 console.log(`\n── Swidge (sender: ${process.env.TEST_WALLET_ADDRESS.slice(0, 10)}…) ────────────────────`);
