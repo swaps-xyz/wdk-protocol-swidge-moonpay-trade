@@ -1,0 +1,588 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  AccountRequiredError,
+  FeeLimitExceededError,
+  InvalidTokenIdError,
+  ProviderApiError,
+  UnknownStatusError,
+} from './errors.js';
+import MoonPayTradeSwidgeProtocol from './MoonPayTradeSwidgeProtocol.js';
+
+// ─── Helpers ──────────────────────────────────────────────────────────────────
+
+const FROM_TOKEN = '1:0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48'; // USDC on ETH
+const TO_TOKEN = '10:0xdAC17F958D2ee523a2206206994597C13D831ec7'; // USDT on Optimism
+const FROM_NATIVE = '1:0x0000000000000000000000000000000000000000'; // ETH
+
+const CONFIG = { apiKey: 'test-key' };
+
+/** Minimal mock for IWalletAccount (full signing account). */
+const mockFullAccount = {
+  getAddress: vi.fn().mockResolvedValue('0xSender'),
+  sendTransaction: vi.fn(),
+};
+
+/** Minimal mock for IWalletAccountReadOnly. */
+const mockReadOnlyAccount = {
+  getAddress: vi.fn().mockResolvedValue('0xReader'),
+  // no sendTransaction
+};
+
+function makePayment(amount: string, address: string, chainId: number) {
+  return { amount, address, chainId, symbol: 'T' };
+}
+
+// GET /api/getQuote response — amounts are bigint strings (serialised via bigintToStringSerializer)
+const mockGetQuoteResponse = {
+  amountIn: makePayment('1000000', '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48', 1),
+  amountOut: makePayment('980000', '0xdAC17F958D2ee523a2206206994597C13D831ec7', 10),
+  amountOutMin: makePayment('975000', '0xdAC17F958D2ee523a2206206994597C13D831ec7', 10),
+  applicationFee: makePayment('3000', '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48', 1),
+  protocolFee: makePayment('0', '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48', 1),
+  bridgeFee: makePayment('500', '0x0000000000000000000000000000000000000000', 1),
+  estimatedTxTime: 120,
+  estimatedPriceImpact: 0.002,
+  expiryUnix: 1800000000,
+};
+
+// GET /api/getTokenList?chainId=1 and chainId=10 — provides decimals for amount conversion
+const mockTokenListResponse = {
+  tokens: [
+    {
+      address: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48',
+      decimals: 6,
+      isNative: false,
+      symbol: 'USDC',
+    },
+    {
+      address: '0xdAC17F958D2ee523a2206206994597C13D831ec7',
+      decimals: 6,
+      isNative: false,
+      symbol: 'USDT',
+    },
+    {
+      address: '0x0000000000000000000000000000000000000000',
+      decimals: 18,
+      isNative: true,
+      symbol: 'ETH',
+    },
+  ],
+};
+
+// POST /api/postQuote response — amounts are DECIMAL strings (postQuote converts internally)
+// 1000000 base units (6 decimals) = "1.0"; fees in same units.
+const mockPostQuoteResponse = {
+  quoteId: 'q-001',
+  amount: '1.0', // 1 USDC = 1000000 base units
+  amountTo: '0.98', // 0.98 USDT = 980000 base units
+  applicationFee: '0.003', // = 3000 base units → 30 bps of input
+  protocolFee: '0',
+  bridgeFee: '0.0005', // = 500 base units → 5 bps of input
+  expiryUnix: 1800000000,
+};
+
+const mockPostSwapResponse = {
+  swapId: 'swap-xyz',
+  depositAddress: '0xDepositAddress',
+  protocolFee: '0',
+  applicationFee: '0.003',
+  bridgeFee: '0.0005',
+  expiryUnix: 1800000000,
+};
+
+const mockStatusResponse = { status: 'pending', srcTxHash: '0xabc', srcChainId: 1 };
+
+// GET /api/getChainList — two chains used in discovery tests
+const mockChainListResponse = [
+  { chainId: 1, name: 'Ethereum', vmId: 'evm' },
+  { chainId: 10, name: 'Optimism', vmId: 'evm' },
+];
+
+// GET /api/getTokenList (no filter) — all-chains format
+const mockAllTokensResponse = {
+  '1': {
+    tokens: [
+      {
+        address: '0x0000000000000000000000000000000000000000',
+        decimals: 18,
+        isNative: true,
+        symbol: 'ETH',
+      },
+      {
+        address: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48',
+        decimals: 6,
+        isNative: false,
+        symbol: 'USDC',
+        name: 'USD Coin',
+      },
+    ],
+  },
+  '10': {
+    tokens: [
+      {
+        address: '0x0000000000000000000000000000000000000000',
+        decimals: 18,
+        isNative: true,
+        symbol: 'ETH',
+      },
+      {
+        address: '0xdAC17F958D2ee523a2206206994597C13D831ec7',
+        decimals: 6,
+        isNative: false,
+        symbol: 'USDT',
+        name: 'Tether USD',
+      },
+    ],
+  },
+};
+
+/**
+ * Create a fetch mock keyed by URL path.
+ * getTokenList is further distinguished by presence of the `chainId` query param:
+ *   /api/getTokenList?chainId=<id> → '/api/getTokenList:chain'
+ *   /api/getTokenList              → '/api/getTokenList:all'
+ */
+function mockFetch(responses: Record<string, unknown>) {
+  return vi.fn().mockImplementation((url: string) => {
+    const parsed = new URL(url);
+    let key: string;
+    if (parsed.pathname === '/api/getTokenList') {
+      key = parsed.searchParams.has('chainId')
+        ? '/api/getTokenList:chain'
+        : '/api/getTokenList:all';
+    } else {
+      key = parsed.pathname;
+    }
+    const body = responses[key];
+    if (!body) throw new Error(`Unexpected fetch to ${url}`);
+    return Promise.resolve({
+      ok: true,
+      json: () => Promise.resolve(body),
+      text: () => Promise.resolve(JSON.stringify(body)),
+    });
+  });
+}
+
+// ─── Setup ────────────────────────────────────────────────────────────────────
+
+beforeEach(() => {
+  vi.stubGlobal(
+    'fetch',
+    mockFetch({
+      '/api/getQuote': mockGetQuoteResponse,
+      '/api/getChainList': mockChainListResponse,
+      '/api/getTokenList:chain': mockTokenListResponse,
+      '/api/getTokenList:all': mockAllTokensResponse,
+      '/api/postQuote': mockPostQuoteResponse,
+      '/api/postSwap': mockPostSwapResponse,
+      '/api/getStatus': mockStatusResponse,
+    })
+  );
+});
+
+afterEach(async () => {
+  MoonPayTradeSwidgeProtocol.clearCache();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+});
+
+// ─── quoteSwidge ──────────────────────────────────────────────────────────────
+
+describe('quoteSwidge', () => {
+  it('returns a valid SwidgeQuote with non-empty fees', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(undefined, CONFIG);
+    const quote = await proto.quoteSwidge({
+      fromToken: FROM_TOKEN,
+      toToken: TO_TOKEN,
+      fromTokenAmount: 1000000n,
+    });
+    expect(quote.fromTokenAmount).toStrictEqual(1000000n);
+    expect(quote.toTokenAmount).toStrictEqual(980000n);
+    expect(quote.toTokenAmountMin).toStrictEqual(975000n);
+    expect(quote.fees.length).toBeGreaterThan(0);
+  });
+
+  it.each([
+    ['undefined', undefined],
+    ['read-only', mockReadOnlyAccount],
+  ] as const)('does not throw with %s account (quote-only mode)', async (_, account) => {
+    const proto = new MoonPayTradeSwidgeProtocol(account as never, CONFIG);
+    await expect(
+      proto.quoteSwidge({ fromToken: FROM_TOKEN, toToken: TO_TOKEN, fromTokenAmount: 1n })
+    ).resolves.toBeDefined();
+  });
+
+  it('passes x-api-key header', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(undefined, CONFIG);
+    await proto.quoteSwidge({ fromToken: FROM_TOKEN, toToken: TO_TOKEN, fromTokenAmount: 1n });
+    const [, init] = (fetch as ReturnType<typeof vi.fn>).mock.calls[0];
+    expect((init as RequestInit).headers).toMatchObject({ 'x-api-key': 'test-key' });
+  });
+
+  it('throws InvalidTokenIdError for malformed fromToken', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(undefined, CONFIG);
+    await expect(
+      proto.quoteSwidge({ fromToken: 'not-valid', toToken: TO_TOKEN, fromTokenAmount: 1n })
+    ).rejects.toThrow(InvalidTokenIdError);
+  });
+
+  it('throws ProviderApiError on non-2xx response', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValue({ ok: false, status: 400, text: () => Promise.resolve('bad request') })
+    );
+    const proto = new MoonPayTradeSwidgeProtocol(undefined, CONFIG);
+    await expect(
+      proto.quoteSwidge({ fromToken: FROM_TOKEN, toToken: TO_TOKEN, fromTokenAmount: 1n })
+    ).rejects.toThrow(ProviderApiError);
+  });
+
+  it('uses exact-amount-out direction when toTokenAmount is set', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(undefined, CONFIG);
+    await proto.quoteSwidge({ fromToken: FROM_TOKEN, toToken: TO_TOKEN, toTokenAmount: 980000n });
+    const url = new URL((fetch as ReturnType<typeof vi.fn>).mock.calls[0][0]);
+    expect(url.searchParams.get('swapDirection')).toBe('exact-amount-out');
+  });
+});
+
+// ─── swidge ───────────────────────────────────────────────────────────────────
+
+describe('swidge', () => {
+  it('returns SwidgeResult with id and non-empty fees', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(mockFullAccount as never, CONFIG);
+    const result = await proto.swidge({
+      fromToken: FROM_TOKEN,
+      toToken: TO_TOKEN,
+      fromTokenAmount: 1000000n,
+    });
+    expect(result.id).toBe('swap-xyz');
+    expect(result.fees.length).toBeGreaterThan(0);
+    expect(result.fromTokenAmount).toStrictEqual(1000000n); // "1.0" × 10^6
+    expect(result.toTokenAmount).toStrictEqual(980000n); // "0.98" × 10^6
+  });
+
+  it('converts base-unit input to decimal string for postQuote', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(mockFullAccount as never, CONFIG);
+    await proto.swidge({ fromToken: FROM_TOKEN, toToken: TO_TOKEN, fromTokenAmount: 1000000n });
+    const postQuoteCall = (fetch as ReturnType<typeof vi.fn>).mock.calls.find(
+      (call: unknown[]) => new URL(call[0] as string).pathname === '/api/postQuote'
+    );
+    const body = JSON.parse(postQuoteCall?.[1].body);
+    expect(body.amount).toBe('1'); // 1000000 base units ÷ 10^6 = "1"
+  });
+
+  it('defaults recipient to senderAddress when not provided', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(mockFullAccount as never, CONFIG);
+    await proto.swidge({ fromToken: FROM_TOKEN, toToken: TO_TOKEN, fromTokenAmount: 1000000n });
+    const postQuoteCall = (fetch as ReturnType<typeof vi.fn>).mock.calls.find(
+      (call: unknown[]) => new URL(call[0] as string).pathname === '/api/postQuote'
+    );
+    const body = JSON.parse(postQuoteCall?.[1].body);
+    expect(body.receiverAddress).toBe('0xSender'); // account.getAddress()
+  });
+
+  it('does not include approval transaction (deposit model uses direct transfer)', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(mockFullAccount as never, CONFIG);
+    const result = await proto.swidge({
+      fromToken: FROM_TOKEN,
+      toToken: TO_TOKEN,
+      fromTokenAmount: 1000000n,
+    });
+    expect(result.transactions?.some((t) => t.type === 'approval')).toBeFalsy();
+  });
+
+  it('includes source transaction', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(mockFullAccount as never, CONFIG);
+    const result = await proto.swidge({
+      fromToken: FROM_TOKEN,
+      toToken: TO_TOKEN,
+      fromTokenAmount: 1000000n,
+    });
+    expect(result.transactions?.some((t) => t.type === 'source')).toBe(true);
+  });
+
+  it('throws AccountRequiredError with no account', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(undefined, CONFIG);
+    await expect(
+      proto.swidge({ fromToken: FROM_TOKEN, toToken: TO_TOKEN, fromTokenAmount: 1n })
+    ).rejects.toThrow(AccountRequiredError);
+  });
+
+  it('throws AccountRequiredError with read-only account', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(mockReadOnlyAccount as never, CONFIG);
+    await expect(
+      proto.swidge({ fromToken: FROM_TOKEN, toToken: TO_TOKEN, fromTokenAmount: 1n })
+    ).rejects.toThrow(AccountRequiredError);
+  });
+
+  it('throws FeeLimitExceededError when protocol fee guard is exceeded', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(mockFullAccount as never, CONFIG);
+    // applicationFee = "0.003" = 3000/1000000 = 30 bps; set limit to 10 bps
+    await expect(
+      proto.swidge(
+        { fromToken: FROM_TOKEN, toToken: TO_TOKEN, fromTokenAmount: 1000000n },
+        { maxProtocolFeeBps: 10 }
+      )
+    ).rejects.toThrow(FeeLimitExceededError);
+  });
+
+  it('throws FeeLimitExceededError when network fee guard is exceeded', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(mockFullAccount as never, CONFIG);
+    // bridgeFee = "0.0005" = 500/1000000 = 5 bps; set limit to 1 bps
+    await expect(
+      proto.swidge(
+        { fromToken: FROM_TOKEN, toToken: TO_TOKEN, fromTokenAmount: 1000000n },
+        { maxNetworkFeeBps: 1 }
+      )
+    ).rejects.toThrow(FeeLimitExceededError);
+  });
+
+  it('per-call config overrides constructor fee guard', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(mockFullAccount as never, {
+      ...CONFIG,
+      maxProtocolFeeBps: 1,
+    });
+    await expect(
+      proto.swidge(
+        { fromToken: FROM_TOKEN, toToken: TO_TOKEN, fromTokenAmount: 1000000n },
+        { maxProtocolFeeBps: 100 } // 100 bps overrides constructor's 1 bps
+      )
+    ).resolves.toBeDefined();
+  });
+
+  it('forwards recipient and refundAddress to postSwap', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(mockFullAccount as never, CONFIG);
+    await proto.swidge({
+      fromToken: FROM_TOKEN,
+      toToken: TO_TOKEN,
+      fromTokenAmount: 1000000n,
+      recipient: '0xRecipient',
+      refundAddress: '0xRefund',
+    });
+    const postSwapCall = (fetch as ReturnType<typeof vi.fn>).mock.calls.find(
+      (call: unknown[]) => new URL(call[0] as string).pathname === '/api/postSwap'
+    );
+    const body = JSON.parse(postSwapCall?.[1].body);
+    expect(body.receiverAddress).toBe('0xRecipient');
+    expect(body.refundAddress).toBe('0xRefund');
+  });
+
+  it('fetches token decimals from getTokenList for amount conversion', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(mockFullAccount as never, CONFIG);
+    await proto.swidge({ fromToken: FROM_TOKEN, toToken: TO_TOKEN, fromTokenAmount: 1000000n });
+    const tokenListCalls = (fetch as ReturnType<typeof vi.fn>).mock.calls.filter(
+      (call: unknown[]) => new URL(call[0] as string).pathname === '/api/getTokenList'
+    );
+    expect(tokenListCalls.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('uses same native token path for both ERC-20 and native input', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(mockFullAccount as never, CONFIG);
+    // ETH (18 decimals) — 1 ETH = 1000000000000000000 base units = "1" decimal
+    await proto.swidge({
+      fromToken: FROM_NATIVE,
+      toToken: TO_TOKEN,
+      fromTokenAmount: 1000000000000000000n,
+    });
+    const postQuoteCall = (fetch as ReturnType<typeof vi.fn>).mock.calls.find(
+      (call: unknown[]) => new URL(call[0] as string).pathname === '/api/postQuote'
+    );
+    const body = JSON.parse(postQuoteCall?.[1].body);
+    expect(body.amount).toBe('1'); // 10^18 base units ÷ 10^18 = "1"
+  });
+});
+
+// ─── getSwidgeStatus ──────────────────────────────────────────────────────────
+
+describe('getSwidgeStatus', () => {
+  it('returns pending status', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(undefined, CONFIG);
+    const result = await proto.getSwidgeStatus('swap-xyz');
+    expect(result.status).toBe('pending');
+  });
+
+  it('passes txId as query param', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(undefined, CONFIG);
+    await proto.getSwidgeStatus('swap-xyz');
+    const url = new URL((fetch as ReturnType<typeof vi.fn>).mock.calls[0][0]);
+    expect(url.searchParams.get('txId')).toBe('swap-xyz');
+  });
+
+  it('includes source transaction hash when present', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(undefined, CONFIG);
+    const result = await proto.getSwidgeStatus('swap-xyz');
+    expect(result.transactions?.find((t) => t.type === 'source')?.hash).toBe('0xabc');
+  });
+
+  it('throws UnknownStatusError for unrecognised status', async () => {
+    vi.stubGlobal('fetch', mockFetch({ '/api/getStatus': { status: 'mystery' } }));
+    const proto = new MoonPayTradeSwidgeProtocol(undefined, CONFIG);
+    await expect(proto.getSwidgeStatus('swap-xyz')).rejects.toThrow(UnknownStatusError);
+  });
+});
+
+// ─── getSupportedChains ───────────────────────────────────────────────────────
+
+describe('getSupportedChains', () => {
+  it('returns WDK-shaped chain entries with nativeToken from box-common', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(undefined, CONFIG);
+    const chains = await proto.getSupportedChains();
+    expect(chains.length).toBe(2);
+    // getNativeTokenInfo(1) is deterministic static data → 'ETH'
+    expect(chains.find((c) => c.id === 1)).toMatchObject({
+      name: 'Ethereum',
+      type: 'evm',
+      nativeToken: 'ETH',
+    });
+  });
+
+  it('caches results — only one getChainList request per instance', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(undefined, CONFIG);
+    await proto.getSupportedChains();
+    await proto.getSupportedChains();
+    const chainListCalls = (fetch as ReturnType<typeof vi.fn>).mock.calls.filter(
+      (call: unknown[]) => new URL(call[0] as string).pathname === '/api/getChainList'
+    );
+    expect(chainListCalls.length).toBe(1);
+  });
+
+  it('throws ProviderApiError if endpoint fails', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({ ok: false, status: 503, text: () => Promise.resolve('') })
+    );
+    const proto = new MoonPayTradeSwidgeProtocol(undefined, CONFIG);
+    await expect(proto.getSupportedChains()).rejects.toThrow(ProviderApiError);
+  });
+});
+
+// ─── getSupportedTokens ───────────────────────────────────────────────────────
+
+describe('getSupportedTokens', () => {
+  it('returns all tokens from all chains when no options given', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(undefined, CONFIG);
+    const tokens = await proto.getSupportedTokens();
+    // mockAllTokensResponse has 2 chains × 2 tokens each = 4
+    expect(tokens.length).toBe(4);
+    // tokens from both chains are present
+    expect(tokens.some((t) => t.chain === 1)).toBe(true);
+    expect(tokens.some((t) => t.chain === 10)).toBe(true);
+    // each entry has the required WDK fields
+    expect(tokens[0]).toMatchObject({
+      token: expect.stringMatching(/^\d+:0x/),
+      chain: expect.any(Number),
+      symbol: expect.any(String),
+      decimals: expect.any(Number),
+    });
+  });
+
+  it('token identifier uses chainId:address format', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(undefined, CONFIG);
+    const tokens = await proto.getSupportedTokens();
+    const usdc = tokens.find((t) => t.symbol === 'USDC');
+    expect(usdc?.token).toBe('1:0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48');
+    expect(usdc?.chain).toBe(1);
+    expect(usdc?.decimals).toBe(6);
+  });
+
+  it('filters by fromChain when provided', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(undefined, CONFIG);
+    const tokens = await proto.getSupportedTokens({ fromChain: 1 });
+    // mockTokenListResponse has 3 tokens for chainId=1
+    expect(tokens.length).toBe(3);
+    expect(tokens.every((t) => t.chain === 1)).toBe(true);
+  });
+
+  it('passes chainId query param when fromChain is provided', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(undefined, CONFIG);
+    await proto.getSupportedTokens({ fromChain: 1 });
+    const call = (fetch as ReturnType<typeof vi.fn>).mock.calls.find(
+      (c: unknown[]) => new URL(c[0] as string).pathname === '/api/getTokenList'
+    );
+    expect(new URL(call?.[0] as string).searchParams.get('chainId')).toBe('1');
+  });
+
+  it('caches per-chain results from fromChain fetch', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(undefined, CONFIG);
+    await proto.getSupportedTokens({ fromChain: 1 });
+    await proto.getSupportedTokens({ fromChain: 1 });
+    const tokenListCalls = (fetch as ReturnType<typeof vi.fn>).mock.calls.filter(
+      (c: unknown[]) => new URL(c[0] as string).pathname === '/api/getTokenList'
+    );
+    expect(tokenListCalls.length).toBe(1);
+  });
+
+  it('throws ProviderApiError on API error', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({ ok: false, status: 503, text: () => Promise.resolve('') })
+    );
+    const proto = new MoonPayTradeSwidgeProtocol(undefined, CONFIG);
+    await expect(proto.getSupportedTokens()).rejects.toThrow(ProviderApiError);
+  });
+});
+
+// ─── Legacy delegation paths ──────────────────────────────────────────────────
+
+describe('swap (legacy delegation)', () => {
+  it('delegates to swidge and returns hash = result.id', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(mockFullAccount as never, CONFIG);
+    const result = await proto.swap({
+      tokenIn: FROM_TOKEN,
+      tokenOut: TO_TOKEN,
+      tokenInAmount: 1000000n,
+    });
+    expect(result.hash).toBe('swap-xyz');
+    expect(result.tokenInAmount).toStrictEqual(1000000n);
+  });
+});
+
+describe('quoteSwap (legacy delegation)', () => {
+  it('delegates to quoteSwidge and returns fee + amounts', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(undefined, CONFIG);
+    const result = await proto.quoteSwap({
+      tokenIn: FROM_TOKEN,
+      tokenOut: TO_TOKEN,
+      tokenInAmount: 1000000n,
+    });
+    // fee = sum of all fees from mock: protocol(3000) + network(500)
+    expect(result.tokenInAmount).toStrictEqual(1000000n);
+    expect(result.fee).toStrictEqual(3500n);
+  });
+});
+
+describe('bridge (legacy delegation)', () => {
+  it('delegates to swidge and returns hash + fees', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(mockFullAccount as never, CONFIG);
+    const result = await proto.bridge({
+      token: FROM_TOKEN,
+      targetChain: '10',
+      amount: 1000000n,
+      recipient: '0xRecipient',
+    });
+    // fee = network fees (bridgeFee mock = 500n), bridgeFee = protocol fees (applicationFee mock = 3000n)
+    expect(result.hash).toBe('swap-xyz');
+    expect(result.fee).toStrictEqual(500n);
+    expect(result.bridgeFee).toStrictEqual(3000n);
+  });
+});
+
+describe('quoteBridge (legacy delegation)', () => {
+  it('delegates to quoteSwidge and returns fees', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(undefined, CONFIG);
+    const result = await proto.quoteBridge({
+      token: FROM_TOKEN,
+      targetChain: '10',
+      amount: 1000000n,
+      recipient: '0xRecipient',
+    });
+    // fee = network fees (500n), bridgeFee = protocol fees (3000n)
+    expect(result.fee).toStrictEqual(500n);
+    expect(result.bridgeFee).toStrictEqual(3000n);
+  });
+});

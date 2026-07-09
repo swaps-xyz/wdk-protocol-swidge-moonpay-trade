@@ -1,0 +1,419 @@
+// Copyright 2024 MoonPay Ltd.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import { getNativeTokenInfo } from '@decent.xyz/box-common';
+
+import {
+  formatBaseUnitsToDecimal,
+  parseDecimalFeeToBaseUnits,
+} from './mappers.js';
+import type { IWalletAccount, IWalletAccountReadOnly } from '@tetherto/wdk-wallet';
+import type {
+  SwidgeOptions,
+  SwidgeProtocolConfig,
+  SwidgeQuote,
+  SwidgeResult,
+  SwidgeStatusOptions,
+  SwidgeStatusResult,
+  SwidgeSupportedChain,
+  SwidgeSupportedToken,
+} from '@tetherto/wdk-wallet/protocols';
+import { SwidgeProtocol } from '@tetherto/wdk-wallet/protocols';
+
+import { AccountRequiredError, FeeLimitExceededError, ProviderApiError } from './errors.js';
+import {
+  type GetAllTokensResponse,
+  type GetChainListItem,
+  type GetQuoteResponse,
+  type GetStatusResponse,
+  type GetTokenListItem,
+  type PostQuoteResponse,
+  type PostSwapResponse,
+  parseTokenId,
+  toSwidgeQuote,
+  toSwidgeResult,
+  toSwidgeStatusResult,
+  toSwidgeSupportedChain,
+  toSwidgeSupportedToken,
+} from './mappers.js';
+
+const DEFAULT_BASE_URL = 'https://box-v2.api.decent.xyz';
+const DEFAULT_SLIPPAGE = 0.005; // 50 bps
+const DEFAULT_DECIMALS = 18; // fallback for unknown tokens
+const DEFAULT_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+
+// ponytail: module-level cache shared across all instances pointing to the same baseUrl.
+// Concurrent requests on a cold cache may double-fetch — add a mutex if this matters.
+const _tokenCache = new Map<string, { data: GetTokenListItem[]; exp: number }>();
+const _chainCache = new Map<string, { data: GetChainListItem[]; exp: number }>();
+
+/** Configuration passed to the MoonPayTradeSwidgeProtocol constructor. */
+export interface MoonPayTradeConfig {
+  /** Required. The `x-api-key` credential for box-api. */
+  apiKey: string;
+  /**
+   * Base URL for box-api requests.
+   * @default https://box-v2.api.decent.xyz
+   */
+  baseUrl?: string;
+  /**
+   * Maximum acceptable protocol fee in basis points of the input amount.
+   * Overrides the per-call `config.maxProtocolFeeBps` when not set per call.
+   */
+  maxProtocolFeeBps?: number | bigint;
+  /**
+   * Maximum acceptable network fee in basis points of the input amount.
+   * Overrides the per-call `config.maxNetworkFeeBps` when not set per call.
+   */
+  maxNetworkFeeBps?: number | bigint;
+  /**
+   * TTL for the token/chain list cache in milliseconds.
+   * Set to 0 to disable caching.
+   * @default 600000 (10 minutes)
+   */
+  cacheTtlMs?: number;
+}
+
+/**
+ * WDK Swidge protocol implementation for MoonPay Trade (box-api).
+ *
+ * Token identifiers use the format `"<chainId>:<tokenAddress>"`,
+ * e.g. `"1:0xdAC17F958D2ee523a2206206994597C13D831ec7"` for USDT on Ethereum.
+ *
+ * @example
+ * ```js
+ * import MoonPayTradeSwidgeProtocol from '@moonpay/wdk-protocol-swidge-moonpay-trade';
+ *
+ * const protocol = new MoonPayTradeSwidgeProtocol(account, { apiKey: process.env.BOX_API_KEY });
+ * const quote = await protocol.quoteSwidge({ fromToken: '1:0x...', toToken: '10:0x...', fromTokenAmount: 1000000n });
+ * const result = await protocol.swidge({ fromToken: '1:0x...', toToken: '10:0x...', fromTokenAmount: 1000000n });
+ * const status = await protocol.getSwidgeStatus(result.id);
+ * ```
+ */
+export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
+  readonly #apiKey: string;
+  readonly #baseUrl: string;
+  readonly #maxProtocolFeeBps: bigint | undefined;
+  readonly #maxNetworkFeeBps: bigint | undefined;
+  readonly #cacheTtlMs: number;
+
+  /**
+   * @param account - Wallet account. Pass `IWalletAccount` for full access (required by
+   *   `swidge`), `IWalletAccountReadOnly` for quote/status/discovery only, or `undefined`
+   *   for quote and discovery only.
+   * @param config - Provider configuration including the required box-api key.
+   */
+  constructor(
+    account: IWalletAccount | IWalletAccountReadOnly | undefined,
+    config: MoonPayTradeConfig
+  ) {
+    // super() resolves to the no-account overload; we assign _account below
+    // because the union type does not narrow to any single overload signature.
+    super(undefined, {
+      maxNetworkFeeBps: config.maxNetworkFeeBps,
+      maxProtocolFeeBps: config.maxProtocolFeeBps,
+    });
+    this._account = account;
+    this.#apiKey = config.apiKey;
+    this.#baseUrl = (config.baseUrl ?? DEFAULT_BASE_URL).replace(/\/$/, '');
+    this.#maxProtocolFeeBps =
+      config.maxProtocolFeeBps !== undefined ? BigInt(config.maxProtocolFeeBps) : undefined;
+    this.#maxNetworkFeeBps =
+      config.maxNetworkFeeBps !== undefined ? BigInt(config.maxNetworkFeeBps) : undefined;
+    this.#cacheTtlMs = config.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
+  }
+
+  /** Clear the shared module-level cache. Useful in tests or to force a refresh. */
+  static clearCache(): void {
+    _tokenCache.clear();
+    _chainCache.clear();
+  }
+
+  async #get<T>(path: string, params: Record<string, string>): Promise<T> {
+    const url = new URL(path, this.#baseUrl);
+    for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
+    const res = await fetch(url.toString(), {
+      headers: { 'x-api-key': this.#apiKey },
+    });
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      throw new ProviderApiError(path, res.status, body);
+    }
+    return res.json() as Promise<T>;
+  }
+
+  async #post<T>(path: string, body: unknown): Promise<T> {
+    const res = await fetch(`${this.#baseUrl}${path}`, {
+      method: 'POST',
+      headers: {
+        'x-api-key': this.#apiKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      throw new ProviderApiError(path, res.status, text);
+    }
+    return res.json() as Promise<T>;
+  }
+
+  async #getTokenList(chainId: number): Promise<GetTokenListItem[]> {
+    const key = `${this.#baseUrl}:${chainId}`;
+    const entry = _tokenCache.get(key);
+    if (entry && (this.#cacheTtlMs === 0 || entry.exp > Date.now())) return entry.data;
+    const response = await this.#get<{ tokens: GetTokenListItem[] }>('/api/getTokenList', {
+      chainId: String(chainId),
+    });
+    if (this.#cacheTtlMs > 0) {
+      _tokenCache.set(key, { data: response.tokens, exp: Date.now() + this.#cacheTtlMs });
+    }
+    return response.tokens;
+  }
+
+  /**
+   * Returns the decimal precision for a token on a given chain.
+   * Falls back to 18 decimals if the token is not found.
+   */
+  async #fetchTokenDecimals(chainId: number, address: string): Promise<number> {
+    const tokens = await this.#getTokenList(chainId);
+    const normalizedAddress = address.toLowerCase();
+    const token = tokens.find((t) => t.address.toLowerCase() === normalizedAddress);
+    return token?.decimals ?? DEFAULT_DECIMALS;
+  }
+
+  /**
+   * Returns a non-binding quote for a swap or bridge operation.
+   *
+   * Can be called without a wallet account.
+   *
+   * @param options - Source/destination tokens, amount, and optional routing hints.
+   * @returns Quote including `fromTokenAmount`, `toTokenAmount`, `toTokenAmountMin`, and
+   *   a non-empty `fees` array.
+   * @throws {InvalidTokenIdError} If `fromToken` or `toToken` is not in `"<chainId>:<address>"` format.
+   * @throws {ProviderApiError} If the box-api request fails.
+   */
+  override async quoteSwidge(options: SwidgeOptions): Promise<SwidgeQuote> {
+    const { chainId: srcChainId, address: srcToken } = parseTokenId(options.fromToken);
+    const { chainId: dstChainId, address: dstToken } = parseTokenId(options.toToken);
+
+    const exactIn = options.fromTokenAmount !== undefined;
+    const amount = String(exactIn ? options.fromTokenAmount : options.toTokenAmount);
+    const swapDirection = exactIn ? 'exact-amount-in' : 'exact-amount-out';
+
+    const response = await this.#get<GetQuoteResponse>('/api/getQuote', {
+      srcToken,
+      srcChainId: String(srcChainId),
+      dstToken,
+      dstChainId: String(dstChainId),
+      amount,
+      swapDirection,
+    });
+
+    return toSwidgeQuote(response);
+  }
+
+  /**
+   * Executes a swap or bridge operation using the deposit-address flow.
+   *
+   * Internally calls POST /api/postQuote (expects decimal amounts) then POST /api/postSwap.
+   * Token decimals are fetched from GET /api/getTokenList and cached to convert
+   * WDK base-unit bigint amounts ↔ the decimal strings postQuote requires.
+   *
+   * @param options - Same shape as `quoteSwidge`. No quote object is accepted.
+   * @param config - Optional per-call fee overrides.
+   * @returns Execution result including `id` (swapId) to pass to `getSwidgeStatus`.
+   * @throws {AccountRequiredError} If no account or a read-only account was given at construction.
+   * @throws {FeeLimitExceededError} If a fee guard is exceeded.
+   * @throws {InvalidTokenIdError} If `fromToken` or `toToken` is not in `"<chainId>:<address>"` format.
+   * @throws {ProviderApiError} If a box-api request fails.
+   */
+  override async swidge(
+    options: SwidgeOptions,
+    config?: SwidgeProtocolConfig
+  ): Promise<SwidgeResult> {
+    if (!this._account || !('sendTransaction' in this._account)) {
+      throw new AccountRequiredError();
+    }
+
+    const { chainId: srcChainId, address: srcToken } = parseTokenId(options.fromToken);
+    const { chainId: dstChainId, address: dstToken } = parseTokenId(options.toToken);
+
+    const senderAddress = await this._account.getAddress();
+    // Default recipient to sender — postQuote requires receiverAddress for readyToSwap=true.
+    const recipient = options.recipient ?? senderAddress;
+
+    // Fetch token decimals in parallel (cached after first call).
+    const [fromDecimals, toDecimals] = await Promise.all([
+      this.#fetchTokenDecimals(srcChainId, srcToken),
+      this.#fetchTokenDecimals(dstChainId, dstToken),
+    ]);
+
+    // postQuote expects human-readable decimal amounts (e.g. "1.5"), not base-unit bigints.
+    const exactIn = options.fromTokenAmount !== undefined;
+    // exactIn narrows which field is defined — fallback to 0n satisfies the type but is unreachable.
+    const rawAmount = exactIn ? (options.fromTokenAmount ?? 0n) : (options.toTokenAmount ?? 0n);
+    const decimalAmount = formatBaseUnitsToDecimal(
+      BigInt(rawAmount),
+      exactIn ? fromDecimals : toDecimals
+    );
+
+    // Step 1: get quote + quoteId
+    const quote = await this.#post<PostQuoteResponse>('/api/postQuote', {
+      fromChainId: srcChainId,
+      fromToken: srcToken,
+      toChainId: dstChainId,
+      toToken: dstToken,
+      amount: decimalAmount,
+      tradeMethod: 'float',
+      slippage: options.slippage ?? DEFAULT_SLIPPAGE,
+      senderAddress,
+      receiverAddress: recipient,
+      ...(options.refundAddress ? { refundAddress: options.refundAddress } : {}),
+    });
+
+    // Fee guards — per-call config takes precedence over constructor config.
+    const maxProtocolBps =
+      config?.maxProtocolFeeBps !== undefined
+        ? BigInt(config.maxProtocolFeeBps)
+        : this.#maxProtocolFeeBps;
+    const maxNetworkBps =
+      config?.maxNetworkFeeBps !== undefined
+        ? BigInt(config.maxNetworkFeeBps)
+        : this.#maxNetworkFeeBps;
+
+    if (maxProtocolBps !== undefined || maxNetworkBps !== undefined) {
+      // Exact-in: use rawAmount directly — user-controlled, not subject to API tampering.
+      // Exact-out: use quote.amount — API-computed source input, no user-supplied alternative.
+      const inputBigInt = exactIn
+        ? BigInt(rawAmount)
+        : parseDecimalFeeToBaseUnits(quote.amount, fromDecimals);
+      const bps = (fee: string) =>
+        (parseDecimalFeeToBaseUnits(fee, fromDecimals) * 10000n) / inputBigInt;
+
+      if (maxProtocolBps !== undefined) {
+        const actual = bps(quote.applicationFee);
+        if (actual > maxProtocolBps)
+          throw new FeeLimitExceededError('protocol', actual, maxProtocolBps);
+      }
+      if (maxNetworkBps !== undefined) {
+        const actual = bps(quote.bridgeFee);
+        if (actual > maxNetworkBps)
+          throw new FeeLimitExceededError('network', actual, maxNetworkBps);
+      }
+    }
+
+    // Step 2: create the swap
+    const swap = await this.#post<PostSwapResponse>('/api/postSwap', {
+      quoteId: quote.quoteId,
+      senderAddress,
+      receiverAddress: recipient,
+      ...(options.refundAddress ? { refundAddress: options.refundAddress } : {}),
+      slippage: options.slippage ?? DEFAULT_SLIPPAGE,
+    });
+
+    return toSwidgeResult(quote, swap, srcChainId, srcToken, fromDecimals, toDecimals);
+  }
+
+  /**
+   * Returns the current status of an in-flight swap or bridge.
+   *
+   * Poll until the returned `status` is terminal:
+   * `completed`, `failed`, `refunded`, `cancelled`, `expired`, or `partial`.
+   *
+   * @param id - The `id` returned by `swidge`.
+   * @param _options - Optional chain hints (currently unused).
+   * @returns Current status and any associated on-chain transaction hashes.
+   * @throws {UnknownStatusError} If the provider returns an unrecognised status.
+   * @throws {ProviderApiError} If the box-api request fails or the id is not found.
+   */
+  override async getSwidgeStatus(
+    id: string,
+    _options?: SwidgeStatusOptions
+  ): Promise<SwidgeStatusResult> {
+    if (!id) throw new Error('getSwidgeStatus: id is required');
+    const response = await this.#get<GetStatusResponse>('/api/getStatus', { txId: id });
+    return toSwidgeStatusResult(response);
+  }
+
+  /**
+   * Returns the chains supported by MoonPay Trade for swidge operations.
+   *
+   * Calls GET /api/getChainList and enriches each entry with the native token symbol
+   * sourced from box-common static data (no extra API call needed).
+   * Results are cached with TTL (default 10 min).
+   *
+   * @throws {ProviderApiError} If the getChainList request fails.
+   */
+  override async getSupportedChains(): Promise<SwidgeSupportedChain[]> {
+    const key = `${this.#baseUrl}:chains`;
+    const entry = _chainCache.get(key);
+    const chains =
+      entry && (this.#cacheTtlMs === 0 || entry.exp > Date.now())
+        ? entry.data
+        : await this.#get<GetChainListItem[]>('/api/getChainList', {}).then((data) => {
+            if (this.#cacheTtlMs > 0) {
+              _chainCache.set(key, { data, exp: Date.now() + this.#cacheTtlMs });
+            }
+            return data;
+          });
+    return chains.map((chain) => {
+      const native = getNativeTokenInfo(chain.chainId);
+      return toSwidgeSupportedChain(chain, native?.symbol ?? '');
+    });
+  }
+
+  /**
+   * Returns the tokens supported by MoonPay Trade for swidge operations.
+   *
+   * When `options.fromChain` is provided, fetches only that chain's tokens.
+   * Otherwise fetches all chains in a single request.
+   * Results are cached with TTL (default 10 min).
+   *
+   * @param options - Optional `fromChain` filter (other fields are not used by this provider).
+   * @throws {ProviderApiError} If the getTokenList request fails.
+   */
+  override async getSupportedTokens(options?: {
+    fromChain?: string | number;
+    fromToken?: string;
+    toChain?: string | number;
+  }): Promise<SwidgeSupportedToken[]> {
+    if (options?.fromChain !== undefined) {
+      const chainId = Number(options.fromChain);
+      const tokens = await this.#getTokenList(chainId);
+      return tokens.flatMap((token) => {
+        const mapped = toSwidgeSupportedToken(token, chainId);
+        return mapped ? [mapped] : [];
+      });
+    }
+
+    // No filter: fetch all chains at once. Populates per-chain cache as a side effect so
+    // subsequent #fetchTokenDecimals calls are cache hits. ponytail: no "all" cache entry —
+    // this is a discovery call, not a hot path; per-chain TTL is sufficient.
+    const allTokens = await this.#get<GetAllTokensResponse>('/api/getTokenList', {});
+    const exp = Date.now() + this.#cacheTtlMs;
+    const result: SwidgeSupportedToken[] = [];
+    for (const [chainIdStr, { tokens }] of Object.entries(allTokens)) {
+      const chainId = Number(chainIdStr);
+      if (this.#cacheTtlMs > 0) {
+        _tokenCache.set(`${this.#baseUrl}:${chainId}`, { data: tokens, exp });
+      }
+      for (const token of tokens) {
+        const mapped = toSwidgeSupportedToken(token, chainId);
+        if (mapped) result.push(mapped);
+      }
+    }
+    return result;
+  }
+}
