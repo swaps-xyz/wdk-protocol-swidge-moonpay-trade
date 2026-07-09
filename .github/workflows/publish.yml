@@ -20,7 +20,7 @@ jobs:
         with:
           node-version: '24'
           cache: 'npm'
-      - run: npm ci --omit=optional
+      - run: npm install
       - run: npm run check-types
       - run: npm run build
       - run: npm test
