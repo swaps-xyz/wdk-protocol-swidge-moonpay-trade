@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { getNativeTokenInfo } from '@decent.xyz/box-common';
+import { getNativeTokenSymbol } from './chain-data.js';
 
 import {
   formatBaseUnitsToDecimal,
@@ -369,8 +369,7 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
             return data;
           });
     return chains.map((chain) => {
-      const native = getNativeTokenInfo(chain.chainId);
-      return toSwidgeSupportedChain(chain, native?.symbol ?? '');
+      return toSwidgeSupportedChain(chain, getNativeTokenSymbol(chain.chainId));
     });
   }
 
