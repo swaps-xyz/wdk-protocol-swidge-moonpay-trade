@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - Upgraded `@tetherto/wdk-wallet` from `1.0.0-beta.9` to `1.0.0-beta.13`
-- Replaced `@decent.xyz/box-common` dependency with an inline static chain data map — eliminates all 22 npm audit vulnerabilities and the need for native build tools (`make`, `gcc-c++`)
+- Replaced `@decent.xyz/box-common` dependency with API-driven native token symbol lookup — `getSupportedChains()` fetches token lists from `GET /api/getTokenList` (one bulk call, shared TTL cache) so native symbols stay accurate as new chains are added; eliminates all 22 npm audit vulnerabilities and the need for native build tools (`make`, `gcc-c++`)
 - Replaced generic shields.io "Powered by WDK" badge with official Tether WDK badge
 
 ### Added
