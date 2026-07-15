@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { getNativeTokenInfo } from '@decent.xyz/box-common';
 
 import {
   formatBaseUnitsToDecimal,
@@ -350,27 +349,48 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
   /**
    * Returns the chains supported by MoonPay Trade for swidge operations.
    *
-   * Calls GET /api/getChainList and enriches each entry with the native token symbol
-   * sourced from box-common static data (no extra API call needed).
+   * Calls GET /api/getChainList for the chain list. Native token symbols are
+   * derived from the token list API (isNative entries) so they stay accurate
+   * as new chains are added. If any chain's token list is not yet cached a
+   * single GET /api/getTokenList (all chains) is made and cached.
    * Results are cached with TTL (default 10 min).
    *
-   * @throws {ProviderApiError} If the getChainList request fails.
+   * @throws {ProviderApiError} If any API request fails.
    */
   override async getSupportedChains(): Promise<SwidgeSupportedChain[]> {
-    const key = `${this.#baseUrl}:chains`;
-    const entry = _chainCache.get(key);
+    const chainKey = `${this.#baseUrl}:chains`;
+    const chainEntry = _chainCache.get(chainKey);
     const chains =
-      entry && (this.#cacheTtlMs === 0 || entry.exp > Date.now())
-        ? entry.data
+      chainEntry && (this.#cacheTtlMs === 0 || chainEntry.exp > Date.now())
+        ? chainEntry.data
         : await this.#get<GetChainListItem[]>('/api/getChainList', {}).then((data) => {
             if (this.#cacheTtlMs > 0) {
-              _chainCache.set(key, { data, exp: Date.now() + this.#cacheTtlMs });
+              _chainCache.set(chainKey, { data, exp: Date.now() + this.#cacheTtlMs });
             }
             return data;
           });
+
+    // Populate per-chain token cache if any chain is missing — one bulk fetch.
+    const now = Date.now();
+    const needsFetch = chains.some((c) => {
+      const e = _tokenCache.get(`${this.#baseUrl}:${c.chainId}`);
+      return !e || (this.#cacheTtlMs > 0 && e.exp <= now);
+    });
+
+    if (needsFetch) {
+      const allTokens = await this.#get<GetAllTokensResponse>('/api/getTokenList', {});
+      const exp = now + this.#cacheTtlMs;
+      for (const [chainIdStr, { tokens }] of Object.entries(allTokens)) {
+        if (this.#cacheTtlMs > 0) {
+          _tokenCache.set(`${this.#baseUrl}:${chainIdStr}`, { data: tokens, exp });
+        }
+      }
+    }
+
     return chains.map((chain) => {
-      const native = getNativeTokenInfo(chain.chainId);
-      return toSwidgeSupportedChain(chain, native?.symbol ?? '');
+      const tokens = _tokenCache.get(`${this.#baseUrl}:${chain.chainId}`)?.data ?? [];
+      const nativeSymbol = tokens.find((t) => t.isNative)?.symbol ?? '';
+      return toSwidgeSupportedChain(chain, nativeSymbol);
     });
   }
 

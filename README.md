@@ -1,6 +1,6 @@
 # @moonpay/wdk-protocol-swidge-moonpay-trade
 
-[![Powered by WDK](https://img.shields.io/badge/Powered%20by-WDK-purple)](https://docs.wdk.tether.io)
+[![Built with WDK](./docs/built-with-wdk.svg)](https://docs.wdk.tether.io)
 [![npm](https://img.shields.io/npm/v/@moonpay/wdk-protocol-swidge-moonpay-trade)](https://www.npmjs.com/package/@moonpay/wdk-protocol-swidge-moonpay-trade)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
 
