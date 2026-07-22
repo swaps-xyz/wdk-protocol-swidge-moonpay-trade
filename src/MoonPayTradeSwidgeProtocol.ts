@@ -30,7 +30,12 @@ import type {
 } from '@tetherto/wdk-wallet/protocols';
 import { SwidgeProtocol } from '@tetherto/wdk-wallet/protocols';
 
-import { AccountRequiredError, FeeLimitExceededError, ProviderApiError } from './errors.js';
+import {
+  AccountRequiredError,
+  FeeLimitExceededError,
+  ProviderApiError,
+  UnsupportedDepositError,
+} from './errors.js';
 import {
   type GetAllTokensResponse,
   type GetChainListItem,
@@ -182,14 +187,25 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
   }
 
   /**
+   * Returns the decimals and native flag for a token on a given chain.
+   * Falls back to 18 decimals / non-native if the token is not found.
+   */
+  async #fetchTokenInfo(
+    chainId: number,
+    address: string
+  ): Promise<{ decimals: number; isNative: boolean }> {
+    const tokens = await this.#getTokenList(chainId);
+    const normalizedAddress = address.toLowerCase();
+    const token = tokens.find((t) => t.address.toLowerCase() === normalizedAddress);
+    return { decimals: token?.decimals ?? DEFAULT_DECIMALS, isNative: token?.isNative ?? false };
+  }
+
+  /**
    * Returns the decimal precision for a token on a given chain.
    * Falls back to 18 decimals if the token is not found.
    */
   async #fetchTokenDecimals(chainId: number, address: string): Promise<number> {
-    const tokens = await this.#getTokenList(chainId);
-    const normalizedAddress = address.toLowerCase();
-    const token = tokens.find((t) => t.address.toLowerCase() === normalizedAddress);
-    return token?.decimals ?? DEFAULT_DECIMALS;
+    return (await this.#fetchTokenInfo(chainId, address)).decimals;
   }
 
   /**
@@ -226,15 +242,19 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
   /**
    * Executes a swap or bridge operation using the deposit-address flow.
    *
-   * Internally calls POST /api/postQuote (expects decimal amounts) then POST /api/postSwap.
-   * Token decimals are fetched from GET /api/getTokenList and cached to convert
+   * Internally calls POST /api/postQuote (expects decimal amounts) then POST /api/postSwap,
+   * then broadcasts the source-token deposit to the returned `depositAddress` via the wallet
+   * account — `sendTransaction` (value transfer) for a native source token, `transfer` for an
+   * ERC-20. Token decimals are fetched from GET /api/getTokenList and cached to convert
    * WDK base-unit bigint amounts ↔ the decimal strings postQuote requires.
    *
    * @param options - Same shape as `quoteSwidge`. No quote object is accepted.
    * @param config - Optional per-call fee overrides.
-   * @returns Execution result including `id` (swapId) to pass to `getSwidgeStatus`.
+   * @returns Execution result including `id` (swapId) for `getSwidgeStatus` and `hash`
+   *   (the on-chain source-deposit transaction hash).
    * @throws {AccountRequiredError} If no account or a read-only account was given at construction.
    * @throws {FeeLimitExceededError} If a fee guard is exceeded.
+   * @throws {UnsupportedDepositError} If the deposit address requires a memo/tag we cannot send.
    * @throws {InvalidTokenIdError} If `fromToken` or `toToken` is not in `"<chainId>:<address>"` format.
    * @throws {ProviderApiError} If a SwapsXYZ API request fails.
    */
@@ -242,7 +262,7 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
     options: SwidgeOptions,
     config?: SwidgeProtocolConfig
   ): Promise<SwidgeResult> {
-    if (!this._account || !('sendTransaction' in this._account)) {
+    if (!this._account || !('transfer' in this._account)) {
       throw new AccountRequiredError();
     }
 
@@ -253,11 +273,13 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
     // Default recipient to sender — postQuote requires receiverAddress for readyToSwap=true.
     const recipient = options.recipient ?? senderAddress;
 
-    // Fetch token decimals in parallel (cached after first call).
-    const [fromDecimals, toDecimals] = await Promise.all([
-      this.#fetchTokenDecimals(srcChainId, srcToken),
+    // Fetch token info in parallel (cached after first call). Source needs the native flag to
+    // pick the deposit primitive; destination only needs decimals.
+    const [fromInfo, toDecimals] = await Promise.all([
+      this.#fetchTokenInfo(srcChainId, srcToken),
       this.#fetchTokenDecimals(dstChainId, dstToken),
     ]);
+    const fromDecimals = fromInfo.decimals;
 
     // postQuote expects human-readable decimal amounts (e.g. "1.5"), not base-unit bigints.
     const exactIn = options.fromTokenAmount !== undefined;
@@ -322,7 +344,25 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
       slippage: options.slippage ?? DEFAULT_SLIPPAGE,
     });
 
-    return toSwidgeResult(quote, swap, srcChainId, srcToken, fromDecimals, toDecimals);
+    // A memo/tag can't be carried by transfer() — refuse rather than send funds that would be lost.
+    if (swap.depositAddressMemo) {
+      throw new UnsupportedDepositError(swap.depositAddress);
+    }
+
+    // Step 3: broadcast the source-token deposit to the provider's deposit address.
+    // Native → a value transfer (sendTransaction); ERC-20 → a token transfer. The source amount
+    // equals quote.amount (the value toSwidgeResult reports as fromTokenAmount), so the result
+    // and the on-chain transfer stay consistent.
+    const sourceAmount = parseDecimalFeeToBaseUnits(quote.amount, fromDecimals);
+    const { hash: sourceTxHash } = fromInfo.isNative
+      ? await this._account.sendTransaction({ to: swap.depositAddress, value: sourceAmount })
+      : await this._account.transfer({
+          token: srcToken,
+          recipient: swap.depositAddress,
+          amount: sourceAmount,
+        });
+
+    return toSwidgeResult(quote, swap, srcChainId, srcToken, fromDecimals, toDecimals, sourceTxHash);
   }
 
   /**

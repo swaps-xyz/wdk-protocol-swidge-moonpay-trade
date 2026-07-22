@@ -5,6 +5,7 @@ import {
   InvalidTokenIdError,
   ProviderApiError,
   UnknownStatusError,
+  UnsupportedDepositError,
 } from './errors.js';
 import MoonPayTradeSwidgeProtocol from './MoonPayTradeSwidgeProtocol.js';
 
@@ -19,7 +20,8 @@ const CONFIG = { apiKey: 'test-key' };
 /** Minimal mock for IWalletAccount (full signing account). */
 const mockFullAccount = {
   getAddress: vi.fn().mockResolvedValue('0xSender'),
-  sendTransaction: vi.fn(),
+  transfer: vi.fn().mockResolvedValue({ hash: '0xSourceTxHash', fee: 100n }),
+  sendTransaction: vi.fn().mockResolvedValue({ hash: '0xNativeTxHash', fee: 100n }),
 };
 
 /** Minimal mock for IWalletAccountReadOnly. */
@@ -88,6 +90,11 @@ const mockPostSwapResponse = {
   applicationFee: '0.003',
   bridgeFee: '0.0005',
   expiryUnix: 1800000000,
+};
+
+const mockPostSwapResponseWithMemo = {
+  ...mockPostSwapResponse,
+  depositAddressMemo: '123456',
 };
 
 const mockStatusResponse = { status: 'pending', srcTxHash: '0xabc', srcChainId: 1 };
@@ -304,6 +311,62 @@ describe('swidge', () => {
       fromTokenAmount: 1000000n,
     });
     expect(result.transactions?.some((t) => t.type === 'source')).toBe(true);
+  });
+
+  it('broadcasts an ERC-20 source deposit via account.transfer (not sendTransaction)', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(mockFullAccount as never, CONFIG);
+    await proto.swidge({ fromToken: FROM_TOKEN, toToken: TO_TOKEN, fromTokenAmount: 1000000n });
+    expect(mockFullAccount.transfer).toHaveBeenCalledTimes(1);
+    expect(mockFullAccount.transfer).toHaveBeenCalledWith({
+      token: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48',
+      recipient: '0xDepositAddress',
+      amount: 1000000n, // "1.0" × 10^6
+    });
+    expect(mockFullAccount.sendTransaction).not.toHaveBeenCalled();
+  });
+
+  it('returns the on-chain source tx hash as result.hash and the source transaction hash', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(mockFullAccount as never, CONFIG);
+    const result = await proto.swidge({
+      fromToken: FROM_TOKEN,
+      toToken: TO_TOKEN,
+      fromTokenAmount: 1000000n,
+    });
+    expect(result.hash).toBe('0xSourceTxHash');
+    expect(result.transactions?.find((t) => t.type === 'source')?.hash).toBe('0xSourceTxHash');
+    expect(result.id).toBe('swap-xyz'); // provider tracking id, distinct from the tx hash
+  });
+
+  it('broadcasts a native source deposit via sendTransaction (not transfer)', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(mockFullAccount as never, CONFIG);
+    const result = await proto.swidge({
+      fromToken: FROM_NATIVE,
+      toToken: TO_TOKEN,
+      fromTokenAmount: 1000000000000000000n,
+    });
+    expect(mockFullAccount.sendTransaction).toHaveBeenCalledTimes(1);
+    expect(mockFullAccount.sendTransaction).toHaveBeenCalledWith({
+      to: '0xDepositAddress',
+      value: 1000000000000000000n,
+    });
+    expect(mockFullAccount.transfer).not.toHaveBeenCalled();
+    expect(result.hash).toBe('0xNativeTxHash');
+  });
+
+  it('throws UnsupportedDepositError and does not transfer when a deposit memo is required', async () => {
+    vi.stubGlobal(
+      'fetch',
+      mockFetch({
+        '/api/getTokenList:chain': mockTokenListResponse,
+        '/api/postQuote': mockPostQuoteResponse,
+        '/api/postSwap': mockPostSwapResponseWithMemo,
+      })
+    );
+    const proto = new MoonPayTradeSwidgeProtocol(mockFullAccount as never, CONFIG);
+    await expect(
+      proto.swidge({ fromToken: FROM_TOKEN, toToken: TO_TOKEN, fromTokenAmount: 1000000n })
+    ).rejects.toThrow(UnsupportedDepositError);
+    expect(mockFullAccount.transfer).not.toHaveBeenCalled();
   });
 
   it('throws AccountRequiredError with no account', async () => {

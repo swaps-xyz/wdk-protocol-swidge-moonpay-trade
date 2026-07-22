@@ -20,6 +20,20 @@ export class AccountRequiredError extends Error {
   }
 }
 
+/**
+ * Thrown when the deposit address requires a memo/tag that cannot be conveyed via the
+ * wallet account's transfer(), so sending would risk losing funds. Guards non-EVM /
+ * memo-based deposit flows that this module does not yet support.
+ */
+export class UnsupportedDepositError extends Error {
+  override readonly name = 'UnsupportedDepositError';
+  constructor(public readonly depositAddress: string) {
+    super(
+      `Deposit to ${depositAddress} requires a memo/tag, which is not supported by this module`
+    );
+  }
+}
+
 /** Thrown when a fee guard (maxProtocolFeeBps or maxNetworkFeeBps) is exceeded. */
 export class FeeLimitExceededError extends Error {
   override readonly name = 'FeeLimitExceededError';

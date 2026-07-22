@@ -137,80 +137,50 @@ const basePostSwap = {
 
 const FROM_DECIMALS = 6;
 const TO_DECIMALS = 6;
+const SOURCE_TX_HASH = '0xSourceTxHash';
+const SRC_ADDRESS = '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48';
 
 describe('toSwidgeResult', () => {
+  // Inputs are invariant across these cases — build the result once and assert slices.
+  const result = toSwidgeResult(
+    basePostQuote,
+    basePostSwap,
+    1,
+    SRC_ADDRESS,
+    FROM_DECIMALS,
+    TO_DECIMALS,
+    SOURCE_TX_HASH
+  );
+
+  it('uses the on-chain source tx hash for result.hash and the source transaction', () => {
+    expect(result.hash).toBe(SOURCE_TX_HASH);
+    expect(result.transactions?.find((t) => t.type === 'source')?.hash).toBe(SOURCE_TX_HASH);
+  });
+
   it('sets id to swapId', () => {
-    const result = toSwidgeResult(
-      basePostQuote,
-      basePostSwap,
-      1,
-      '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48',
-      FROM_DECIMALS,
-      TO_DECIMALS
-    );
     expect(result.id).toBe('swap-abc');
   });
 
   it('converts decimal amount strings to base-unit bigints', () => {
-    const result = toSwidgeResult(
-      basePostQuote,
-      basePostSwap,
-      1,
-      '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48',
-      FROM_DECIMALS,
-      TO_DECIMALS
-    );
     expect(result.fromTokenAmount).toStrictEqual(1000000n);
     expect(result.toTokenAmount).toStrictEqual(980000n);
   });
 
   it('converts decimal fee strings to base-unit bigints', () => {
-    const result = toSwidgeResult(
-      basePostQuote,
-      basePostSwap,
-      1,
-      '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48',
-      FROM_DECIMALS,
-      TO_DECIMALS
-    );
     expect(result.fees.find((f) => f.type === 'protocol')?.amount).toStrictEqual(3000n);
     expect(result.fees.find((f) => f.type === 'network')?.amount).toStrictEqual(500n);
   });
 
   it('always includes source transaction', () => {
-    const result = toSwidgeResult(
-      basePostQuote,
-      basePostSwap,
-      1,
-      '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48',
-      FROM_DECIMALS,
-      TO_DECIMALS
-    );
     expect(result.transactions?.find((t) => t.type === 'source')).toBeDefined();
   });
 
   it('does not include approval transaction (deposit model uses direct transfer)', () => {
     // In the deposit flow the wallet sends tokens directly to depositAddress — no approve() needed.
-    const result = toSwidgeResult(
-      basePostQuote,
-      basePostSwap,
-      1,
-      '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48',
-      FROM_DECIMALS,
-      TO_DECIMALS
-    );
     expect(result.transactions?.find((t) => t.type === 'approval')).toBeUndefined();
   });
 
   it('fees array is non-empty', () => {
-    const result = toSwidgeResult(
-      basePostQuote,
-      basePostSwap,
-      1,
-      '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48',
-      FROM_DECIMALS,
-      TO_DECIMALS
-    );
     expect(result.fees.length).toBeGreaterThan(0);
   });
 });

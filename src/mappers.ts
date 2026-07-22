@@ -194,12 +194,9 @@ export function toSwidgeQuote(response: GetQuoteResponse): SwidgeQuote {
  * postQuote returns decimal strings for all amounts; decimalStringToBigInt converts
  * them back to base-unit bigints using the token's decimals.
  *
- * Note: transactions[].hash is set to swapId (the deposit-flow tracking ID), not an
- * on-chain transaction hash. Confirmed on-chain hashes are available via getSwidgeStatus
- * after the wallet submits the transfer.
- *
  * @param fromDecimals - Decimals of the source token (used to parse fee strings).
  * @param toDecimals - Decimals of the destination token (used to parse amountTo).
+ * @param sourceTxHash - On-chain hash of the deposit transfer the wallet just broadcast.
  */
 export function toSwidgeResult(
   quote: PostQuoteResponse,
@@ -207,7 +204,8 @@ export function toSwidgeResult(
   srcChainId: number,
   srcTokenAddress: string,
   fromDecimals: number,
-  toDecimals: number
+  toDecimals: number,
+  sourceTxHash: string
 ): SwidgeResult {
   const fromToken = `${srcChainId}:${srcTokenAddress}`;
   const fees: SwidgeFee[] = [
@@ -229,16 +227,16 @@ export function toSwidgeResult(
     fees.push({ type: 'other', amount: protocolFeeAmount, token: fromToken, chain: srcChainId });
   }
 
-  // ponytail: swapId is our internal tracking ID, not an on-chain tx hash.
-  // Confirmed on-chain hashes are returned by getSwidgeStatus after the wallet
-  // submits the deposit transfer. No approval entry — the deposit flow is a direct
-  // token transfer, so no approve() call is required.
+  // id is the provider tracking ID (used by getSwidgeStatus); hash/transactions carry the
+  // real on-chain source-deposit hash from the wallet transfer. No approval entry — the
+  // deposit flow is a direct token transfer, so no approve() call is required.
   return {
     id: swap.swapId,
+    hash: sourceTxHash,
     fees,
     fromTokenAmount: parseDecimalFeeToBaseUnits(quote.amount, fromDecimals),
     toTokenAmount: parseDecimalFeeToBaseUnits(quote.amountTo, toDecimals),
-    transactions: [{ hash: swap.swapId, type: 'source' as const, chain: srcChainId }],
+    transactions: [{ hash: sourceTxHash, type: 'source' as const, chain: srcChainId }],
   };
 }
 
