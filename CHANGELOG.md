@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-07-22
+
+### Changed
+- `swidge()` now **executes** the operation: after `POST /api/postQuote` + `POST /api/postSwap` it broadcasts the source-token deposit to the provider's `depositAddress` via the wallet account — `sendTransaction` (value transfer) for a native source token, `transfer` for an ERC-20 — instead of returning without moving funds. `SwidgeResult.hash` and `transactions[source].hash` now carry the real on-chain source-deposit transaction hash (previously the `swapId` tracking id); `id` remains the tracking id for `getSwidgeStatus`. **Breaking:** `swidge()` now requires a wallet account with `transfer`/`sendTransaction`; address-only stub accounts that previously reached `postSwap` will now throw `AccountRequiredError`.
+
+### Added
+- `UnsupportedDepositError` — thrown by `swidge()` when the deposit address requires a memo/tag that cannot be conveyed via the wallet account, preventing fund loss on unsupported (non-EVM/memo-based) deposit flows
+
 ## [0.1.2] - 2026-07-14
 
 ### Changed
