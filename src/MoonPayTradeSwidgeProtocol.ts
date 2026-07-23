@@ -17,7 +17,24 @@ import {
   formatBaseUnitsToDecimal,
   parseDecimalFeeToBaseUnits,
 } from './mappers.js';
-import type { IWalletAccount, IWalletAccountReadOnly } from '@tetherto/wdk-wallet';
+// Concrete WDK wallet accounts, imported as types only (packages are optional peerDependencies).
+import type { WalletAccountBtc, WalletAccountReadOnlyBtc } from '@tetherto/wdk-wallet-btc';
+import type { WalletAccountEvm, WalletAccountReadOnlyEvm } from '@tetherto/wdk-wallet-evm';
+import type {
+  WalletAccountEvmErc4337,
+  WalletAccountReadOnlyEvmErc4337,
+} from '@tetherto/wdk-wallet-evm-erc-4337';
+import type { WalletAccountSolana, WalletAccountReadOnlySolana } from '@tetherto/wdk-wallet-solana';
+import type {
+  WalletAccountSolanaGasless,
+  WalletAccountReadOnlySolanaGasless,
+} from '@tetherto/wdk-wallet-solana-gasless';
+import type { WalletAccountTon, WalletAccountReadOnlyTon } from '@tetherto/wdk-wallet-ton';
+import type { WalletAccountTron, WalletAccountReadOnlyTron } from '@tetherto/wdk-wallet-tron';
+import type {
+  WalletAccountTronGasfree,
+  WalletAccountReadOnlyTronGasfree,
+} from '@tetherto/wdk-wallet-tron-gasfree';
 import type {
   SwidgeOptions,
   SwidgeProtocolConfig,
@@ -53,6 +70,28 @@ import {
   toSwidgeSupportedChain,
   toSwidgeSupportedToken,
 } from './mappers.js';
+
+/** Concrete WDK wallet accounts that can execute a swidge (submit the deposit). */
+export type SwidgeWritableAccount =
+  | WalletAccountEvm
+  | WalletAccountEvmErc4337
+  | WalletAccountTron
+  | WalletAccountTronGasfree
+  | WalletAccountBtc
+  | WalletAccountTon
+  | WalletAccountSolana
+  | WalletAccountSolanaGasless;
+
+/** Read-only variants: quote, status, and discovery only. */
+export type SwidgeReadOnlyAccount =
+  | WalletAccountReadOnlyEvm
+  | WalletAccountReadOnlyEvmErc4337
+  | WalletAccountReadOnlyTron
+  | WalletAccountReadOnlyTronGasfree
+  | WalletAccountReadOnlyBtc
+  | WalletAccountReadOnlyTon
+  | WalletAccountReadOnlySolana
+  | WalletAccountReadOnlySolanaGasless;
 
 const DEFAULT_BASE_URL = 'https://api-v2.swaps.xyz';
 const DEFAULT_SLIPPAGE = 0.005; // 50 bps
@@ -123,8 +162,10 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
    *   quote/status/discovery only.
    * @param config - Provider configuration including the required SwapsXYZ API key.
    */
+  constructor(account: SwidgeWritableAccount, config: MoonPayTradeConfig);
+  constructor(account: SwidgeReadOnlyAccount | undefined, config: MoonPayTradeConfig);
   constructor(
-    account: IWalletAccount | IWalletAccountReadOnly | undefined,
+    account: SwidgeWritableAccount | SwidgeReadOnlyAccount | undefined,
     config: MoonPayTradeConfig
   ) {
     // super() resolves to the no-account overload; we assign _account below
@@ -267,13 +308,12 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
     options: SwidgeOptions,
     config?: SwidgeProtocolConfig
   ): Promise<SwidgeResult> {
-    // Require a writable concrete account; read-only/absent/unrecognised is rejected. The guard
-    // narrows the account (via unknown, so no cast) to the primitives swidge submits with.
-    const maybeWritable: unknown = this._account;
-    if (!isWritableAccount(maybeWritable)) {
+    // Require a writable concrete account; read-only/absent/unrecognised is rejected. The typed
+    // guard narrows `this._account` to the primitives swidge submits with (no cast, no unknown).
+    if (!isWritableAccount(this._account)) {
       throw new AccountRequiredError();
     }
-    const account = maybeWritable;
+    const account = this._account;
     const kind = accountKind(account);
 
     const { chainId: srcChainId, address: srcToken } = parseTokenId(options.fromToken);

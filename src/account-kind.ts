@@ -12,6 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import type { IWalletAccount, IWalletAccountReadOnly } from '@tetherto/wdk-wallet';
+
+/** Any WDK wallet account the constructor accepts (writable, read-only, or absent). */
+export type MaybeWalletAccount = IWalletAccount | IWalletAccountReadOnly | undefined;
+
 /**
  * The concrete WDK wallet account types this module can submit deposits with.
  * Read-only accounts and `undefined` are not writable and map to `null`.
@@ -44,32 +49,12 @@ const CLASS_NAME_TO_KIND: Record<string, AccountKind> = {
 };
 
 /**
- * The subset of a writable WDK wallet account that `swidge` uses to submit a deposit.
- * All concrete WDK accounts satisfy this: native sends are `{ to, value }` (TON adds `body`
- * for the memo; ERC-4337 also accepts a user-operation batch array), token sends go through
- * `transfer`. Gasless accounts sponsor/relay automatically, so no extra parameters are needed.
- */
-export interface WritableWalletAccount {
-  getAddress(): Promise<string>;
-  sendTransaction(
-    tx:
-      | { to: string; value: bigint | number; body?: unknown }
-      | Array<{ to: string; value: bigint | number }>
-  ): Promise<{ hash: string }>;
-  transfer(options: {
-    token: string;
-    recipient: string;
-    amount: bigint | number;
-  }): Promise<{ hash: string }>;
-}
-
-/**
  * Resolves a wallet account to its {@link AccountKind}, or `null` when the account
  * is absent, read-only, or an unrecognised type (i.e. cannot submit transactions).
  *
  * Walks the prototype chain so subclasses of a known wallet account still resolve.
  */
-export function accountKind(account: unknown): AccountKind | null {
+export function accountKind(account: MaybeWalletAccount): AccountKind | null {
   if (!account || typeof account !== 'object') return null;
   let proto: object | null = account;
   while (proto && proto !== Object.prototype) {
@@ -82,8 +67,9 @@ export function accountKind(account: unknown): AccountKind | null {
 
 /**
  * Type guard: true when the account is a writable concrete WDK wallet account (i.e.
- * {@link accountKind} recognises it), narrowing it to {@link WritableWalletAccount}.
+ * {@link accountKind} recognises it), narrowing it to `IWalletAccount` so `swidge` can call
+ * `sendTransaction`/`transfer`. All concrete WDK accounts implement `IWalletAccount`.
  */
-export function isWritableAccount(account: unknown): account is WritableWalletAccount {
+export function isWritableAccount(account: MaybeWalletAccount): account is IWalletAccount {
   return accountKind(account) !== null;
 }
