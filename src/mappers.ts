@@ -76,15 +76,25 @@ export function resolveToken(
 // ─── API response shapes ───────────────────────────────────────────────────────
 
 /**
- * Serialised Payment field from ActionResponse (bigints become strings after JSON).
- * Used by GET /api/getQuote response. Enumerates the fields this module consumes; the upstream
- * Payment object may carry more, but they are intentionally not modelled here.
+ * A SwapsXYZ v2 `Payment` (a `TokenInfo` plus `amount`/`usdAmount`) as it appears in the
+ * GET /api/getQuote response, i.e. after JSON serialisation where the `amount` bigint becomes a
+ * decimal string. Mirrors the upstream `Payment`/`TokenInfo` contract.
  */
 interface SerializedPayment {
+  /** Token amount in base units; a bigint serialised to a string by the API. */
   amount: string;
+  /** Token contract address. */
   address: string;
+  /** Chain identifier. */
   chainId: number;
-  symbol?: string;
+  decimals: number;
+  symbol: string;
+  name: string;
+  isNative: boolean;
+  logo?: string;
+  swapsXyzCode?: string;
+  /** Fiat (USD) value of the amount, when the API prices it. */
+  usdAmount?: number;
 }
 
 /** Shape returned by GET /api/getQuote (ActionResponse minus tx/txId). */
@@ -128,15 +138,27 @@ interface PostSwapResponse {
 }
 
 /**
- * Shape returned by GET /api/getStatus. Enumerates the fields this module consumes; the upstream
- * response may carry more, but they are intentionally not modelled here.
+ * Shape returned by GET /api/getStatus — the SwapsXYZ public `TxStatus` (extends `TxCore`).
+ * All scalar fields are modelled; only `status` is guaranteed, the rest are populated as the swap
+ * progresses (e.g. the tx hashes appear once broadcast). The nested provider objects on `TxStatus`
+ * (`bridgeDetails`, `srcTx`/`dstTx` on-chain records, `usdRates`) are intentionally not modelled —
+ * this module does not read them.
  */
 interface GetStatusResponse {
+  /** Raw provider status; mapped to a `SwidgeStatus` by `toSwidgeStatusResult`. */
   status: string;
-  srcTxHash?: string;
-  dstTxHash?: string;
+  /** Swaps tracking id (echoes the queried `txId`). */
+  txId?: string;
+  /** Provider-side identifier used to match bridge transactions. */
+  providerTxId?: string;
+  /** Source (deposit) address / sender. */
+  sender?: string;
   srcChainId?: number;
   dstChainId?: number;
+  srcTxHash?: string;
+  dstTxHash?: string;
+  /** Fiat (USD) value of the swap, when priced. */
+  usdValue?: number;
 }
 
 /** A single token entry from GET /api/getTokenList?chainId=<id>. */
