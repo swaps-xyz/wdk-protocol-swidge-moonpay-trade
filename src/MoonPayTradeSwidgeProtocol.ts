@@ -30,6 +30,7 @@ import type {
 } from '@tetherto/wdk-wallet/protocols';
 import { SwidgeProtocol } from '@tetherto/wdk-wallet/protocols';
 
+import { accountKind, isWritableAccount } from './account-kind.js';
 import {
   AccountRequiredError,
   FeeLimitExceededError,
@@ -113,9 +114,13 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
   readonly #cacheTtlMs: number;
 
   /**
-   * @param account - Wallet account. Pass `IWalletAccount` for full access (required by
-   *   `swidge`), `IWalletAccountReadOnly` for quote/status/discovery only, or `undefined`
-   *   for quote and discovery only.
+   * @param account - WDK wallet account. `swidge` (execution) requires a full, writable
+   *   concrete account — one of `WalletAccountEvm`, `WalletAccountEvmErc4337`,
+   *   `WalletAccountTron`, `WalletAccountTronGasfree`, `WalletAccountBtc`, `WalletAccountTon`,
+   *   `WalletAccountSolana`, or `WalletAccountSolanaGasless`. Gasless deposits (ERC-4337
+   *   sponsorship, Tron Gasfree, Solana Gasless) work automatically when the account is
+   *   constructed with that capability. A read-only account or `undefined` enables
+   *   quote/status/discovery only.
    * @param config - Provider configuration including the required SwapsXYZ API key.
    */
   constructor(
@@ -243,10 +248,11 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
    * Executes a swap or bridge operation using the deposit-address flow.
    *
    * Internally calls POST /api/postQuote (expects decimal amounts) then POST /api/postSwap,
-   * then broadcasts the source-token deposit to the returned `depositAddress` via the wallet
-   * account — `sendTransaction` (value transfer) for a native source token, `transfer` for an
-   * ERC-20. Token decimals are fetched from GET /api/getTokenList and cached to convert
-   * WDK base-unit bigint amounts ↔ the decimal strings postQuote requires.
+   * then submits the source-token deposit to the returned `depositAddress` using the concrete
+   * account's own primitives: `sendTransaction` for a native source coin (with the memo in TON's
+   * `body`, and the user-operation batch form for ERC-4337), `transfer` for a token. Gasless
+   * accounts sponsor/relay the deposit automatically. Token decimals are fetched from
+   * GET /api/getTokenList and cached to convert WDK base-unit amounts ↔ postQuote's decimals.
    *
    * @param options - Same shape as `quoteSwidge`. No quote object is accepted.
    * @param config - Optional per-call fee overrides.
@@ -262,14 +268,19 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
     options: SwidgeOptions,
     config?: SwidgeProtocolConfig
   ): Promise<SwidgeResult> {
-    if (!this._account || !('transfer' in this._account)) {
+    // Require a writable concrete account; read-only/absent/unrecognised is rejected. The guard
+    // narrows the account (via unknown, so no cast) to the primitives swidge submits with.
+    const maybeWritable: unknown = this._account;
+    if (!isWritableAccount(maybeWritable)) {
       throw new AccountRequiredError();
     }
+    const account = maybeWritable;
+    const kind = accountKind(account);
 
     const { chainId: srcChainId, address: srcToken } = parseTokenId(options.fromToken);
     const { chainId: dstChainId, address: dstToken } = parseTokenId(options.toToken);
 
-    const senderAddress = await this._account.getAddress();
+    const senderAddress = await account.getAddress();
     // Default recipient to sender — postQuote requires receiverAddress for readyToSwap=true.
     const recipient = options.recipient ?? senderAddress;
 
@@ -344,23 +355,44 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
       slippage: options.slippage ?? DEFAULT_SLIPPAGE,
     });
 
-    // A memo/tag can't be carried by transfer() — refuse rather than send funds that would be lost.
-    if (swap.depositAddressMemo) {
-      throw new UnsupportedDepositError(swap.depositAddress);
-    }
-
-    // Step 3: broadcast the source-token deposit to the provider's deposit address.
-    // Native → a value transfer (sendTransaction); ERC-20 → a token transfer. The source amount
-    // equals quote.amount (the value toSwidgeResult reports as fromTokenAmount), so the result
-    // and the on-chain transfer stay consistent.
+    // Step 3: submit the source-token deposit to the provider's deposit address using the
+    // account's own primitives. Gasless (ERC-4337 sponsorship, Tron Gasfree, Solana Gasless)
+    // is applied automatically by the account per how the consumer constructed it. The source
+    // amount equals quote.amount (what toSwidgeResult reports as fromTokenAmount), so the
+    // result and the on-chain transfer stay consistent.
     const sourceAmount = parseDecimalFeeToBaseUnits(quote.amount, fromDecimals);
-    const { hash: sourceTxHash } = fromInfo.isNative
-      ? await this._account.sendTransaction({ to: swap.depositAddress, value: sourceAmount })
-      : await this._account.transfer({
-          token: srcToken,
-          recipient: swap.depositAddress,
-          amount: sourceAmount,
-        });
+    const memo = swap.depositAddressMemo;
+    let sourceTxHash: string;
+
+    if (fromInfo.isNative) {
+      // Native coin → value transfer. Every VM's native tx is { to, value }; only TON carries a
+      // deposit memo (in `body`). ERC-4337 submits via a user-operation batch (array form).
+      if (memo && kind !== 'ton') {
+        throw new UnsupportedDepositError(swap.depositAddress);
+      }
+      const nativeTx = {
+        to: swap.depositAddress,
+        value: sourceAmount,
+        ...(kind === 'ton' && memo ? { body: memo } : {}),
+      };
+      const result =
+        kind === 'evm-4337'
+          ? await account.sendTransaction([{ to: swap.depositAddress, value: sourceAmount }])
+          : await account.sendTransaction(nativeTx);
+      sourceTxHash = result.hash;
+    } else {
+      // Token (ERC-20/TRC-20/SPL/Jetton) → token transfer. transfer() has no memo field, so a
+      // token deposit that requires a memo/tag cannot be fulfilled safely — refuse instead.
+      if (memo) {
+        throw new UnsupportedDepositError(swap.depositAddress);
+      }
+      const result = await account.transfer({
+        token: srcToken,
+        recipient: swap.depositAddress,
+        amount: sourceAmount,
+      });
+      sourceTxHash = result.hash;
+    }
 
     return toSwidgeResult(quote, swap, srcChainId, srcToken, fromDecimals, toDecimals, sourceTxHash);
   }

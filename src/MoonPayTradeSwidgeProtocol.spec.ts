@@ -17,18 +17,27 @@ const FROM_NATIVE = '1:0x0000000000000000000000000000000000000000'; // ETH
 
 const CONFIG = { apiKey: 'test-key' };
 
-/** Minimal mock for IWalletAccount (full signing account). */
-const mockFullAccount = {
-  getAddress: vi.fn().mockResolvedValue('0xSender'),
-  transfer: vi.fn().mockResolvedValue({ hash: '0xSourceTxHash', fee: 100n }),
-  sendTransaction: vi.fn().mockResolvedValue({ hash: '0xNativeTxHash', fee: 100n }),
-};
+// accountKind() discriminates by constructor name, so mock accounts must be instances of
+// classes named exactly like the concrete WDK wallet accounts. A shared base supplies the
+// vi.fn primitives; the named subclasses only set the class name (i.e. the kind).
+class MockWritableAccount {
+  getAddress = vi.fn().mockResolvedValue('0xSender');
+  transfer = vi.fn().mockResolvedValue({ hash: '0xSourceTxHash', fee: 100n });
+  sendTransaction = vi.fn().mockResolvedValue({ hash: '0xNativeTxHash', fee: 100n });
+}
+class WalletAccountEvm extends MockWritableAccount {}
+class WalletAccountEvmErc4337 extends MockWritableAccount {}
+class WalletAccountTronGasfree extends MockWritableAccount {}
+class WalletAccountTon extends MockWritableAccount {}
+class WalletAccountReadOnlyEvm {
+  getAddress = vi.fn().mockResolvedValue('0xReader');
+}
 
-/** Minimal mock for IWalletAccountReadOnly. */
-const mockReadOnlyAccount = {
-  getAddress: vi.fn().mockResolvedValue('0xReader'),
-  // no sendTransaction
-};
+/** Full signing account (EVM) used by the shared swidge tests. */
+const mockFullAccount = new WalletAccountEvm();
+
+/** Read-only account — not a writable concrete kind, so swidge must reject it. */
+const mockReadOnlyAccount = new WalletAccountReadOnlyEvm();
 
 function makePayment(amount: string, address: string, chainId: number) {
   return { amount, address, chainId, symbol: 'T' };
@@ -351,6 +360,54 @@ describe('swidge', () => {
     });
     expect(mockFullAccount.transfer).not.toHaveBeenCalled();
     expect(result.hash).toBe('0xNativeTxHash');
+  });
+
+  it('submits a native ERC-4337 deposit via the user-operation batch (array) form', async () => {
+    const account = new WalletAccountEvmErc4337();
+    const proto = new MoonPayTradeSwidgeProtocol(account as never, CONFIG);
+    await proto.swidge({
+      fromToken: FROM_NATIVE,
+      toToken: TO_TOKEN,
+      fromTokenAmount: 1000000000000000000n,
+    });
+    expect(account.sendTransaction).toHaveBeenCalledWith([
+      { to: '0xDepositAddress', value: 1000000000000000000n },
+    ]);
+  });
+
+  it('attaches the deposit memo to a native TON deposit via sendTransaction body', async () => {
+    vi.stubGlobal(
+      'fetch',
+      mockFetch({
+        '/api/getTokenList:chain': mockTokenListResponse,
+        '/api/postQuote': mockPostQuoteResponse,
+        '/api/postSwap': mockPostSwapResponseWithMemo,
+      })
+    );
+    const account = new WalletAccountTon();
+    const proto = new MoonPayTradeSwidgeProtocol(account as never, CONFIG);
+    await proto.swidge({
+      fromToken: FROM_NATIVE,
+      toToken: TO_TOKEN,
+      fromTokenAmount: 1000000000000000000n,
+    });
+    expect(account.sendTransaction).toHaveBeenCalledWith({
+      to: '0xDepositAddress',
+      value: 1000000000000000000n,
+      body: '123456',
+    });
+  });
+
+  it('submits a gasless (Tron Gasfree) token deposit via transfer — gasless applied by the account', async () => {
+    const account = new WalletAccountTronGasfree();
+    const proto = new MoonPayTradeSwidgeProtocol(account as never, CONFIG);
+    await proto.swidge({ fromToken: FROM_TOKEN, toToken: TO_TOKEN, fromTokenAmount: 1000000n });
+    expect(account.transfer).toHaveBeenCalledWith({
+      token: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48',
+      recipient: '0xDepositAddress',
+      amount: 1000000n,
+    });
+    expect(account.sendTransaction).not.toHaveBeenCalled();
   });
 
   it('throws UnsupportedDepositError and does not transfer when a deposit memo is required', async () => {

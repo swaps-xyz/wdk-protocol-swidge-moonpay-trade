@@ -10,10 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.2.0] - 2026-07-22
 
 ### Changed
-- `swidge()` now **executes** the operation: after `POST /api/postQuote` + `POST /api/postSwap` it broadcasts the source-token deposit to the provider's `depositAddress` via the wallet account — `sendTransaction` (value transfer) for a native source token, `transfer` for an ERC-20 — instead of returning without moving funds. `SwidgeResult.hash` and `transactions[source].hash` now carry the real on-chain source-deposit transaction hash (previously the `swapId` tracking id); `id` remains the tracking id for `getSwidgeStatus`. **Breaking:** `swidge()` now requires a wallet account with `transfer`/`sendTransaction`; address-only stub accounts that previously reached `postSwap` will now throw `AccountRequiredError`.
+- `swidge()` now **executes** the operation: after `POST /api/postQuote` + `POST /api/postSwap` it submits the source-token deposit to the provider's `depositAddress` using the account's own primitives, instead of returning without moving funds. `SwidgeResult.hash` and `transactions[source].hash` now carry the real on-chain source-deposit transaction hash (previously the `swapId` tracking id); `id` remains the tracking id for `getSwidgeStatus`.
+- **Breaking:** `swidge()` requires a full, writable **concrete** WDK wallet account — one of `WalletAccountEvm`, `WalletAccountEvmErc4337`, `WalletAccountTron`, `WalletAccountTronGasfree`, `WalletAccountBtc`, `WalletAccountTon`, `WalletAccountSolana`, or `WalletAccountSolanaGasless`. Read-only / absent / unrecognised accounts throw `AccountRequiredError`.
 
 ### Added
-- `UnsupportedDepositError` — thrown by `swidge()` when the deposit address requires a memo/tag that cannot be conveyed via the wallet account, preventing fund loss on unsupported (non-EVM/memo-based) deposit flows
+- **Multi-VM deposit submission.** Native source coins are sent via the account's `sendTransaction` (`{ to, value }`; TON carries the deposit memo in `body`; ERC-4337 uses the user-operation batch form); tokens via `transfer`. **Gasless deposits** (ERC-4337 sponsorship, Tron Gasfree, Solana Gasless) are applied automatically by the account per how the consumer constructed it — the module passes no gasless parameters.
+- `accountKind` / `isWritableAccount` (`src/account-kind.ts`) — resolve the concrete account type by class name (no dependency on the wallet packages).
+- `UnsupportedDepositError` — thrown by `swidge()` when the deposit requires a memo/tag that the chosen account/path cannot attach (a token deposit, or a memo on a non-memo VM), preventing fund loss.
 
 ## [0.1.2] - 2026-07-14
 
