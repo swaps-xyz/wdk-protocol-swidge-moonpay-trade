@@ -13,6 +13,7 @@ import MoonPayTradeSwidgeProtocol from './MoonPayTradeSwidgeProtocol.js';
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 const FROM_TOKEN = '1:0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48'; // USDC on ETH
+const FROM_TOKEN_ADDRESS = FROM_TOKEN.slice(FROM_TOKEN.indexOf(':') + 1); // bare address for transfer assertions
 const TO_TOKEN = '10:0xdAC17F958D2ee523a2206206994597C13D831ec7'; // USDT on Optimism
 const FROM_NATIVE = '1:0x0000000000000000000000000000000000000000'; // ETH
 
@@ -328,7 +329,7 @@ describe('swidge', () => {
     await proto.swidge({ fromToken: FROM_TOKEN, toToken: TO_TOKEN, fromTokenAmount: 1000000n });
     expect(mockFullAccount.transfer).toHaveBeenCalledTimes(1);
     expect(mockFullAccount.transfer).toHaveBeenCalledWith({
-      token: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48',
+      token: FROM_TOKEN_ADDRESS,
       recipient: '0xDepositAddress',
       amount: 1000000n, // "1.0" × 10^6
     });
@@ -404,7 +405,7 @@ describe('swidge', () => {
     const proto = new MoonPayTradeSwidgeProtocol(account as never, CONFIG);
     await proto.swidge({ fromToken: FROM_TOKEN, toToken: TO_TOKEN, fromTokenAmount: 1000000n });
     expect(account.transfer).toHaveBeenCalledWith({
-      token: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48',
+      token: FROM_TOKEN_ADDRESS,
       recipient: '0xDepositAddress',
       amount: 1000000n,
     });
