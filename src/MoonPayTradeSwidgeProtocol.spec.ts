@@ -198,11 +198,8 @@ beforeEach(() => {
   );
 });
 
-afterEach(async () => {
-  MoonPayTradeSwidgeProtocol.clearCache();
-});
-
 afterEach(() => {
+  // Caches are per-instance now; each test builds a fresh protocol, so there is nothing global to clear.
   vi.unstubAllGlobals();
   vi.clearAllMocks();
 });

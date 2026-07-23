@@ -61,14 +61,14 @@ export function parseTokenId(tokenId: string): { chainId: number; address: strin
 
 /**
  * Serialised Payment field from ActionResponse (bigints become strings after JSON).
- * Used by GET /api/getQuote response.
+ * Used by GET /api/getQuote response. Enumerates the fields this module consumes; the upstream
+ * Payment object may carry more, but they are intentionally not modelled here.
  */
 interface SerializedPayment {
   amount: string;
   address: string;
   chainId: number;
   symbol?: string;
-  [key: string]: unknown;
 }
 
 /** Shape returned by GET /api/getQuote (ActionResponse minus tx/txId). */
@@ -111,14 +111,16 @@ interface PostSwapResponse {
   expiryUnix: number;
 }
 
-/** Shape returned by GET /api/getStatus. */
+/**
+ * Shape returned by GET /api/getStatus. Enumerates the fields this module consumes; the upstream
+ * response may carry more, but they are intentionally not modelled here.
+ */
 interface GetStatusResponse {
   status: string;
   srcTxHash?: string;
   dstTxHash?: string;
   srcChainId?: number;
   dstChainId?: number;
-  [key: string]: unknown;
 }
 
 /** A single token entry from GET /api/getTokenList?chainId=<id>. */

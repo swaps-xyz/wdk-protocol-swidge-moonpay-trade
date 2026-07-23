@@ -59,11 +59,6 @@ const DEFAULT_SLIPPAGE = 0.005; // 50 bps
 const DEFAULT_DECIMALS = 18; // fallback for unknown tokens
 const DEFAULT_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 
-// ponytail: module-level cache shared across all instances pointing to the same baseUrl.
-// Concurrent requests on a cold cache may double-fetch — add a mutex if this matters.
-const _tokenCache = new Map<string, { data: GetTokenListItem[]; exp: number }>();
-const _chainCache = new Map<string, { data: GetChainListItem[]; exp: number }>();
-
 /** Configuration passed to the MoonPayTradeSwidgeProtocol constructor. */
 export interface MoonPayTradeConfig {
   /** Required. The `x-api-key` credential for SwapsXYZ API. */
@@ -113,6 +108,10 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
   readonly #maxProtocolFeeBps: bigint | undefined;
   readonly #maxNetworkFeeBps: bigint | undefined;
   readonly #cacheTtlMs: number;
+  // Per-instance token/chain list caches (keyed by chainId / a fixed chains key). Concurrent
+  // requests on a cold cache may double-fetch; add a mutex if that ever matters.
+  readonly #tokenCache = new Map<number, { data: GetTokenListItem[]; exp: number }>();
+  readonly #chainCache = new Map<string, { data: GetChainListItem[]; exp: number }>();
 
   /**
    * @param account - WDK wallet account. `swidge` (execution) requires a full, writable
@@ -144,10 +143,10 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
     this.#cacheTtlMs = config.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
   }
 
-  /** Clear the shared module-level cache. Useful in tests or to force a refresh. */
-  static clearCache(): void {
-    _tokenCache.clear();
-    _chainCache.clear();
+  /** Clear this instance's token/chain caches. Useful in tests or to force a refresh. */
+  clearCache(): void {
+    this.#tokenCache.clear();
+    this.#chainCache.clear();
   }
 
   async #get<T>(path: string, params: Record<string, string>): Promise<T> {
@@ -180,14 +179,13 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
   }
 
   async #getTokenList(chainId: number): Promise<GetTokenListItem[]> {
-    const key = `${this.#baseUrl}:${chainId}`;
-    const entry = _tokenCache.get(key);
+    const entry = this.#tokenCache.get(chainId);
     if (entry && (this.#cacheTtlMs === 0 || entry.exp > Date.now())) return entry.data;
     const response = await this.#get<{ tokens: GetTokenListItem[] }>('/api/getTokenList', {
       chainId: String(chainId),
     });
     if (this.#cacheTtlMs > 0) {
-      _tokenCache.set(key, { data: response.tokens, exp: Date.now() + this.#cacheTtlMs });
+      this.#tokenCache.set(chainId, { data: response.tokens, exp: Date.now() + this.#cacheTtlMs });
     }
     return response.tokens;
   }
@@ -437,14 +435,14 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
    * @throws {ProviderApiError} If any API request fails.
    */
   override async getSupportedChains(): Promise<SwidgeSupportedChain[]> {
-    const chainKey = `${this.#baseUrl}:chains`;
-    const chainEntry = _chainCache.get(chainKey);
+    const chainKey = 'chains';
+    const chainEntry = this.#chainCache.get(chainKey);
     const chains =
       chainEntry && (this.#cacheTtlMs === 0 || chainEntry.exp > Date.now())
         ? chainEntry.data
         : await this.#get<GetChainListItem[]>('/api/getChainList', {}).then((data) => {
             if (this.#cacheTtlMs > 0) {
-              _chainCache.set(chainKey, { data, exp: Date.now() + this.#cacheTtlMs });
+              this.#chainCache.set(chainKey, { data, exp: Date.now() + this.#cacheTtlMs });
             }
             return data;
           });
@@ -452,7 +450,7 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
     // Populate per-chain token cache if any chain is missing — one bulk fetch.
     const now = Date.now();
     const needsFetch = chains.some((c) => {
-      const e = _tokenCache.get(`${this.#baseUrl}:${c.chainId}`);
+      const e = this.#tokenCache.get(c.chainId);
       return !e || (this.#cacheTtlMs > 0 && e.exp <= now);
     });
 
@@ -461,13 +459,13 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
       const exp = now + this.#cacheTtlMs;
       for (const [chainIdStr, { tokens }] of Object.entries(allTokens)) {
         if (this.#cacheTtlMs > 0) {
-          _tokenCache.set(`${this.#baseUrl}:${chainIdStr}`, { data: tokens, exp });
+          this.#tokenCache.set(Number(chainIdStr), { data: tokens, exp });
         }
       }
     }
 
     return chains.map((chain) => {
-      const tokens = _tokenCache.get(`${this.#baseUrl}:${chain.chainId}`)?.data ?? [];
+      const tokens = this.#tokenCache.get(chain.chainId)?.data ?? [];
       const nativeSymbol = tokens.find((t) => t.isNative)?.symbol ?? '';
       return toSwidgeSupportedChain(chain, nativeSymbol);
     });
@@ -497,16 +495,16 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
       });
     }
 
-    // No filter: fetch all chains at once. Populates per-chain cache as a side effect so
-    // subsequent #fetchTokenDecimals calls are cache hits. ponytail: no "all" cache entry —
-    // this is a discovery call, not a hot path; per-chain TTL is sufficient.
+    // No filter: fetch all chains at once. This populates the per-chain token cache as a side
+    // effect so subsequent #fetchTokenDecimals calls are cache hits. There is no aggregate "all
+    // chains" cache entry: discovery is not a hot path, so the per-chain TTL is sufficient.
     const allTokens = await this.#get<GetAllTokensResponse>('/api/getTokenList', {});
     const exp = Date.now() + this.#cacheTtlMs;
     const result: SwidgeSupportedToken[] = [];
     for (const [chainIdStr, { tokens }] of Object.entries(allTokens)) {
       const chainId = Number(chainIdStr);
       if (this.#cacheTtlMs > 0) {
-        _tokenCache.set(`${this.#baseUrl}:${chainId}`, { data: tokens, exp });
+        this.#tokenCache.set(chainId, { data: tokens, exp });
       }
       for (const token of tokens) {
         const mapped = toSwidgeSupportedToken(token, chainId);
