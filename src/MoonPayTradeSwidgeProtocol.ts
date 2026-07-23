@@ -65,13 +65,24 @@ import {
   type PostQuoteResponse,
   type PostSwapResponse,
   nativeGasFee,
-  parseTokenId,
+  resolveToken,
   toSwidgeQuote,
   toSwidgeResult,
   toSwidgeStatusResult,
   toSwidgeSupportedChain,
   toSwidgeSupportedToken,
 } from './mappers.js';
+
+/**
+ * Swidge options for this provider. Extends the standard WDK `SwidgeOptions` with an optional
+ * `fromChain`: when `fromToken`/`toToken` are given as plain addresses, `fromChain` supplies the
+ * source chain and `toChain` the destination (defaulting to the source chain for same-chain swaps).
+ * The `"<chainId>:<address>"` token form remains supported and its embedded chain takes precedence.
+ */
+export type MoonPayTradeSwidgeOptions = SwidgeOptions & {
+  /** Source chain for plain-address `fromToken` (ignored when `fromToken` embeds a chain). */
+  fromChain?: string | number;
+};
 
 /** Concrete WDK wallet accounts that can execute a swidge (submit the deposit). */
 export type SwidgeWritableAccount =
@@ -285,9 +296,12 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
    * @throws {InvalidTokenIdError} If `fromToken` or `toToken` is not in `"<chainId>:<address>"` format.
    * @throws {ProviderApiError} If the SwapsXYZ API request fails.
    */
-  override async quoteSwidge(options: SwidgeOptions): Promise<SwidgeQuote> {
-    const { chainId: srcChainId, address: srcToken } = parseTokenId(options.fromToken);
-    const { chainId: dstChainId, address: dstToken } = parseTokenId(options.toToken);
+  override async quoteSwidge(options: MoonPayTradeSwidgeOptions): Promise<SwidgeQuote> {
+    const { chainId: srcChainId, address: srcToken } = resolveToken(options.fromToken, options.fromChain);
+    const { chainId: dstChainId, address: dstToken } = resolveToken(
+      options.toToken,
+      options.toChain ?? srcChainId
+    );
 
     const exactIn = options.fromTokenAmount !== undefined;
     const amount = String(exactIn ? options.fromTokenAmount : options.toTokenAmount);
@@ -345,7 +359,7 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
    * @throws {ProviderApiError} If a SwapsXYZ API request fails.
    */
   override async swidge(
-    options: SwidgeOptions,
+    options: MoonPayTradeSwidgeOptions,
     config?: SwidgeProtocolConfig
   ): Promise<SwidgeResult> {
     // Require a writable concrete account; read-only/absent/unrecognised is rejected. The typed
@@ -356,8 +370,11 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
     const account = this._account;
     const kind = accountKind(account);
 
-    const { chainId: srcChainId, address: srcToken } = parseTokenId(options.fromToken);
-    const { chainId: dstChainId, address: dstToken } = parseTokenId(options.toToken);
+    const { chainId: srcChainId, address: srcToken } = resolveToken(options.fromToken, options.fromChain);
+    const { chainId: dstChainId, address: dstToken } = resolveToken(
+      options.toToken,
+      options.toChain ?? srcChainId
+    );
 
     const senderAddress = await account.getAddress();
     // Default recipient to sender — postQuote requires receiverAddress for readyToSwap=true.

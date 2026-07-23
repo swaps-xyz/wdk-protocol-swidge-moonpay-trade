@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { InvalidTokenIdError, UnknownStatusError } from './errors.js';
 import {
   parseTokenId,
+  resolveToken,
   toSwidgeQuote,
   toSwidgeResult,
   toSwidgeStatusResult,
@@ -35,6 +36,26 @@ describe('parseTokenId', () => {
 
   it('throws InvalidTokenIdError when chain id is not a number', () => {
     expect(() => parseTokenId('eth:0xabc')).toThrow(InvalidTokenIdError);
+  });
+});
+
+// ─── resolveToken ─────────────────────────────────────────────────────────────
+
+describe('resolveToken', () => {
+  it('uses the embedded chain for the "<chainId>:<address>" form (fallback ignored)', () => {
+    expect(resolveToken('1:0xUSDC', 10)).toStrictEqual({ chainId: 1, address: '0xUSDC' });
+  });
+
+  it('derives the chain from the fallback for a plain address', () => {
+    expect(resolveToken('0xUSDC', 8453)).toStrictEqual({ chainId: 8453, address: '0xUSDC' });
+  });
+
+  it('throws InvalidTokenIdError for a plain address with no fallback chain', () => {
+    expect(() => resolveToken('0xUSDC')).toThrow(InvalidTokenIdError);
+  });
+
+  it('throws InvalidTokenIdError for a plain address with an invalid fallback chain', () => {
+    expect(() => resolveToken('0xUSDC', 0)).toThrow(InvalidTokenIdError);
   });
 });
 

@@ -64,7 +64,25 @@ quote/status/discovery only; calling `swidge()` throws `AccountRequiredError`.
 
 ## Token identifiers
 
-Tokens are identified as `"<chainId>:<tokenAddress>"`. Use `getSupportedTokens()` to discover valid identifiers:
+Two forms are accepted for `fromToken` / `toToken`:
+
+- **Plain address** (standard convention): pass the bare token address and supply the chain via
+  `fromChain` for the source and `toChain` for the destination. `toChain` defaults to the source
+  chain, so a same-chain swap only needs `fromChain`:
+
+  ```js
+  await protocol.quoteSwidge({
+    fromToken: '0xA0b8...', // USDC
+    toToken: '0x0000000000000000000000000000000000000000', // native
+    fromChain: 8453, // Base; toChain defaults to fromChain
+    fromTokenAmount: 500000n,
+  });
+  ```
+
+- **`"<chainId>:<address>"`** (opt-in convenience): the chain is embedded and takes precedence over
+  `fromChain` / `toChain`.
+
+Use `getSupportedTokens()` to discover valid identifiers:
 
 ```js
 const tokens = await protocol.getSupportedTokens({ fromChain: 1 });

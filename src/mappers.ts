@@ -48,13 +48,29 @@ import { InvalidTokenIdError, UnknownStatusError } from './errors.js';
 // Token identifier format used by this module: "<chainId>:<tokenAddress>"
 // e.g. "1:0xdAC17F958D2ee523a2206206994597C13D831ec7" for USDT on Ethereum mainnet
 
-/** Parse our provider-specific token identifier into chainId + address components. */
+/** Parse the `"<chainId>:<address>"` token identifier into chainId + address components. */
 export function parseTokenId(tokenId: string): { chainId: number; address: string } {
   const colon = tokenId.indexOf(':');
   if (colon < 1) throw new InvalidTokenIdError(tokenId);
   const chainId = Number(tokenId.slice(0, colon));
   if (!Number.isInteger(chainId) || chainId <= 0) throw new InvalidTokenIdError(tokenId);
   return { chainId, address: tokenId.slice(colon + 1) };
+}
+
+/**
+ * Resolve a token to chainId + address, accepting either the standard plain address form (with the
+ * chain supplied via `fallbackChain` — e.g. `fromChain`, `toChain`, or the source chain) or the
+ * opt-in `"<chainId>:<address>"` form (whose embedded chain always wins).
+ */
+export function resolveToken(
+  token: string,
+  fallbackChain?: string | number
+): { chainId: number; address: string } {
+  if (token.includes(':')) return parseTokenId(token);
+  if (fallbackChain === undefined) throw new InvalidTokenIdError(token);
+  const chainId = Number(fallbackChain);
+  if (!Number.isInteger(chainId) || chainId <= 0) throw new InvalidTokenIdError(token);
+  return { chainId, address: token };
 }
 
 // ─── API response shapes ───────────────────────────────────────────────────────

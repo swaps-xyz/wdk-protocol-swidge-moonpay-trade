@@ -247,6 +247,34 @@ describe('quoteSwidge', () => {
     ).resolves.toBeDefined();
   });
 
+  it('accepts plain addresses with fromChain/toChain (standard convention)', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(undefined, CONFIG);
+    await proto.quoteSwidge({
+      fromToken: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48',
+      toToken: '0xdAC17F958D2ee523a2206206994597C13D831ec7',
+      fromChain: 1,
+      toChain: 10,
+      fromTokenAmount: 1000000n,
+    });
+    const url = new URL((fetch as ReturnType<typeof vi.fn>).mock.calls[0][0]);
+    expect(url.searchParams.get('srcChainId')).toBe('1');
+    expect(url.searchParams.get('dstChainId')).toBe('10');
+    expect(url.searchParams.get('srcToken')).toBe('0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48');
+  });
+
+  it('defaults toChain to the source chain for a plain-address same-chain swap', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(undefined, CONFIG);
+    await proto.quoteSwidge({
+      fromToken: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48',
+      toToken: '0x0000000000000000000000000000000000000000',
+      fromChain: 8453,
+      fromTokenAmount: 1000000n,
+    });
+    const url = new URL((fetch as ReturnType<typeof vi.fn>).mock.calls[0][0]);
+    expect(url.searchParams.get('srcChainId')).toBe('8453');
+    expect(url.searchParams.get('dstChainId')).toBe('8453');
+  });
+
   it('passes x-api-key header', async () => {
     const proto = new MoonPayTradeSwidgeProtocol(undefined, CONFIG);
     await proto.quoteSwidge({ fromToken: FROM_TOKEN, toToken: TO_TOKEN, fromTokenAmount: 1n });
