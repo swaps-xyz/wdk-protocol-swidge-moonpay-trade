@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Multi-VM deposit submission.** Native source coins are sent via the account's `sendTransaction` (`{ to, value }`; TON carries the deposit memo in `body`; ERC-4337 uses the user-operation batch form); tokens via `transfer`. **Gasless deposits** (ERC-4337 sponsorship, Tron Gasfree, Solana Gasless) are applied automatically by the account per how the consumer constructed it — the module passes no gasless parameters.
 - `accountKind` / `isWritableAccount` (`src/account-kind.ts`) — resolve the concrete account type by class name (no dependency on the wallet packages).
 - `UnsupportedDepositError` — thrown by `swidge()` when the deposit requires a memo/tag that the chosen account/path cannot attach (a token deposit, or a memo on a non-memo VM), preventing fund loss.
+- `UnauthorizedDepositAmountError` — in exact-in, `swidge()` refuses to transfer if the API-returned source amount exceeds the user-authorised `fromTokenAmount`, guarding against a tampered/MITM API inflating the deposit beyond user intent.
 
 ## [0.1.2] - 2026-07-14
 

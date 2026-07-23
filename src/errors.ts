@@ -34,6 +34,22 @@ export class UnsupportedDepositError extends Error {
   }
 }
 
+/**
+ * Thrown when the API-returned source amount to deposit exceeds the amount the user authorised
+ * (exact-in). Guards against a tampered/MITM API inflating the transfer beyond user intent.
+ */
+export class UnauthorizedDepositAmountError extends Error {
+  override readonly name = 'UnauthorizedDepositAmountError';
+  constructor(
+    public readonly authorized: bigint,
+    public readonly actual: bigint
+  ) {
+    super(
+      `Deposit amount ${actual} exceeds the user-authorised amount ${authorized}; refusing to transfer`
+    );
+  }
+}
+
 /** Thrown when a fee guard (maxProtocolFeeBps or maxNetworkFeeBps) is exceeded. */
 export class FeeLimitExceededError extends Error {
   override readonly name = 'FeeLimitExceededError';

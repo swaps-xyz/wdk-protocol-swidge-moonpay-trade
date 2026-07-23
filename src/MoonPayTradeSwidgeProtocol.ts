@@ -35,6 +35,7 @@ import {
   AccountRequiredError,
   FeeLimitExceededError,
   ProviderApiError,
+  UnauthorizedDepositAmountError,
   UnsupportedDepositError,
 } from './errors.js';
 import {
@@ -361,6 +362,12 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
     // amount equals quote.amount (what toSwidgeResult reports as fromTokenAmount), so the
     // result and the on-chain transfer stay consistent.
     const sourceAmount = parseDecimalFeeToBaseUnits(quote.amount, fromDecimals);
+    // Trust boundary: in exact-in the user authorised `rawAmount`. `quote.amount` is API-returned;
+    // never transfer more than the user authorised, even if the API inflates it. (Exact-out has no
+    // user-supplied source amount to bound against — the API computes the input by design.)
+    if (exactIn && sourceAmount > BigInt(rawAmount)) {
+      throw new UnauthorizedDepositAmountError(BigInt(rawAmount), sourceAmount);
+    }
     const memo = swap.depositAddressMemo;
     let sourceTxHash: string;
 

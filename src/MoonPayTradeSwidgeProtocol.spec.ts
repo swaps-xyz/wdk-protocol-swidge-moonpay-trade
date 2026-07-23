@@ -4,6 +4,7 @@ import {
   FeeLimitExceededError,
   InvalidTokenIdError,
   ProviderApiError,
+  UnauthorizedDepositAmountError,
   UnknownStatusError,
   UnsupportedDepositError,
 } from './errors.js';
@@ -424,6 +425,24 @@ describe('swidge', () => {
       proto.swidge({ fromToken: FROM_TOKEN, toToken: TO_TOKEN, fromTokenAmount: 1000000n })
     ).rejects.toThrow(UnsupportedDepositError);
     expect(mockFullAccount.transfer).not.toHaveBeenCalled();
+  });
+
+  it('throws UnauthorizedDepositAmountError (and does not transfer) if the API inflates the exact-in amount', async () => {
+    // postQuote echoes amount "2.0" (2,000,000) while the user authorised 1,000,000.
+    vi.stubGlobal(
+      'fetch',
+      mockFetch({
+        '/api/getTokenList:chain': mockTokenListResponse,
+        '/api/postQuote': { ...mockPostQuoteResponse, amount: '2.0' },
+        '/api/postSwap': mockPostSwapResponse,
+      })
+    );
+    const proto = new MoonPayTradeSwidgeProtocol(mockFullAccount as never, CONFIG);
+    await expect(
+      proto.swidge({ fromToken: FROM_TOKEN, toToken: TO_TOKEN, fromTokenAmount: 1000000n })
+    ).rejects.toThrow(UnauthorizedDepositAmountError);
+    expect(mockFullAccount.transfer).not.toHaveBeenCalled();
+    expect(mockFullAccount.sendTransaction).not.toHaveBeenCalled();
   });
 
   it('throws AccountRequiredError with no account', async () => {
