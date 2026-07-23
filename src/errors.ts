@@ -50,6 +50,22 @@ export class UnauthorizedDepositAmountError extends Error {
   }
 }
 
+/**
+ * Thrown when the freshly fetched quote's guaranteed output is below the caller's
+ * `minAmountOut`. Guards quote-then-swidge flows where the rate moved between the two calls.
+ */
+export class MinAmountOutNotMetError extends Error {
+  override readonly name = 'MinAmountOutNotMetError';
+  constructor(
+    public readonly minAmountOut: bigint,
+    public readonly guaranteedAmountOut: bigint
+  ) {
+    super(
+      `Quote's guaranteed output ${guaranteedAmountOut} is below the requested minimum ${minAmountOut}`
+    );
+  }
+}
+
 /** Thrown when a fee guard (maxProtocolFeeBps or maxNetworkFeeBps) is exceeded. */
 export class FeeLimitExceededError extends Error {
   override readonly name = 'FeeLimitExceededError';

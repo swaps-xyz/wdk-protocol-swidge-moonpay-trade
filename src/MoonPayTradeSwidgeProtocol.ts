@@ -47,10 +47,11 @@ import type {
 } from '@tetherto/wdk-wallet/protocols';
 import { SwidgeProtocol } from '@tetherto/wdk-wallet/protocols';
 
-import { accountKind, isWritableAccount } from './account-kind.js';
+import { accountKind, isWritableAccount, type MaybeWalletAccount } from './account-kind.js';
 import {
   AccountRequiredError,
   FeeLimitExceededError,
+  MinAmountOutNotMetError,
   ProviderApiError,
   UnauthorizedDepositAmountError,
   UnsupportedDepositError,
@@ -63,6 +64,7 @@ import {
   type GetTokenListItem,
   type PostQuoteResponse,
   type PostSwapResponse,
+  nativeGasFee,
   parseTokenId,
   toSwidgeQuote,
   toSwidgeResult,
@@ -254,6 +256,25 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
   }
 
   /**
+   * Best-effort estimate of the gas to submit the deposit, via the account's `quote*` methods
+   * (read-only accounts expose these too). The real deposit address is not known until postSwap,
+   * so this quotes a transfer to the sender as a stand-in.
+   */
+  async #estimateDepositGas(
+    account: NonNullable<MaybeWalletAccount>,
+    srcChainId: number,
+    srcToken: string,
+    amount: bigint
+  ): Promise<bigint> {
+    const sender = await account.getAddress();
+    const { isNative } = await this.#fetchTokenInfo(srcChainId, srcToken);
+    const quoted = isNative
+      ? await account.quoteSendTransaction({ to: sender, value: amount })
+      : await account.quoteTransfer({ token: srcToken, recipient: sender, amount });
+    return BigInt(quoted.fee ?? 0n);
+  }
+
+  /**
    * Returns a non-binding quote for a swap or bridge operation.
    *
    * Can be called without a wallet account.
@@ -281,7 +302,26 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
       swapDirection,
     });
 
-    return toSwidgeQuote(response);
+    const quote = toSwidgeQuote(response);
+
+    // Best-effort: include the deposit submission gas (not covered by the provider fees) when an
+    // account is bound to estimate it. Left off silently if the estimate fails or is zero.
+    if (this._account) {
+      try {
+        const gas = await this.#estimateDepositGas(
+          this._account,
+          srcChainId,
+          srcToken,
+          quote.fromTokenAmount
+        );
+        const gasFee = nativeGasFee(srcChainId, gas);
+        if (gasFee) quote.fees.push(gasFee);
+      } catch {
+        // estimate is advisory; a failure here must not break quoting
+      }
+    }
+
+    return quote;
   }
 
   /**
@@ -385,6 +425,19 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
       }
     }
 
+    // minAmountOut guard: reject if the fresh quote's guaranteed output (expected out minus
+    // slippage) falls below the caller's floor. Protects quote-then-swidge flows from adverse
+    // rate moves between the two calls.
+    if (options.minAmountOut !== undefined) {
+      const expectedOut = parseDecimalFeeToBaseUnits(quote.amountTo, toDecimals);
+      const slippage = options.slippage ?? DEFAULT_SLIPPAGE;
+      const slippageBps = BigInt(Math.round(slippage * 10000));
+      const guaranteedOut = expectedOut - (expectedOut * slippageBps) / 10000n;
+      if (guaranteedOut < BigInt(options.minAmountOut)) {
+        throw new MinAmountOutNotMetError(BigInt(options.minAmountOut), guaranteedOut);
+      }
+    }
+
     // Step 2: create the swap
     const swap = await this.#post<PostSwapResponse>('/api/postSwap', {
       quoteId: quote.quoteId,
@@ -408,6 +461,9 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
     }
     const memo = swap.depositAddressMemo;
     let sourceTxHash: string;
+    // Gas the account paid to submit the deposit. Native token of the source chain (EOA);
+    // gasless accounts (ERC-4337 / Tron Gasfree / Solana Gasless) typically report 0.
+    let depositGas = 0n;
 
     if (fromInfo.isNative) {
       // Native coin → value transfer. Every VM's native tx is { to, value }; only TON carries a
@@ -425,6 +481,7 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
           ? await account.sendTransaction([{ to: swap.depositAddress, value: sourceAmount }])
           : await account.sendTransaction(nativeTx);
       sourceTxHash = result.hash;
+      depositGas = BigInt(result.fee ?? 0n);
     } else {
       // Token (ERC-20/TRC-20/SPL/Jetton) → token transfer. transfer() has no memo field, so a
       // token deposit that requires a memo/tag cannot be fulfilled safely — refuse instead.
@@ -437,9 +494,19 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
         amount: sourceAmount,
       });
       sourceTxHash = result.hash;
+      depositGas = BigInt(result.fee ?? 0n);
     }
 
-    return toSwidgeResult(quote, swap, srcChainId, srcToken, fromDecimals, toDecimals, sourceTxHash);
+    return toSwidgeResult(
+      quote,
+      swap,
+      srcChainId,
+      srcToken,
+      fromDecimals,
+      toDecimals,
+      sourceTxHash,
+      depositGas
+    );
   }
 
   /**

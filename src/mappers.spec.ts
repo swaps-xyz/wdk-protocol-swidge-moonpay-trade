@@ -142,6 +142,7 @@ const SRC_ADDRESS = '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48';
 
 describe('toSwidgeResult', () => {
   // Inputs are invariant across these cases — build the result once and assert slices.
+  // depositGas 0n: no gas fee entry (keeps the existing fee assertions unchanged).
   const result = toSwidgeResult(
     basePostQuote,
     basePostSwap,
@@ -149,7 +150,8 @@ describe('toSwidgeResult', () => {
     SRC_ADDRESS,
     FROM_DECIMALS,
     TO_DECIMALS,
-    SOURCE_TX_HASH
+    SOURCE_TX_HASH,
+    0n
   );
 
   it('uses the on-chain source tx hash for result.hash and the source transaction', () => {
@@ -182,6 +184,29 @@ describe('toSwidgeResult', () => {
 
   it('fees array is non-empty', () => {
     expect(result.fees.length).toBeGreaterThan(0);
+  });
+
+  it('appends a native-token deposit gas fee when depositGas is non-zero', () => {
+    const withGas = toSwidgeResult(
+      basePostQuote,
+      basePostSwap,
+      1,
+      SRC_ADDRESS,
+      FROM_DECIMALS,
+      TO_DECIMALS,
+      SOURCE_TX_HASH,
+      21000n
+    );
+    const gasFee = withGas.fees.find(
+      (f) => f.type === 'network' && f.token === '1:0x0000000000000000000000000000000000000000'
+    );
+    expect(gasFee).toMatchObject({ amount: 21000n, chain: 1, included: false });
+  });
+
+  it('omits the gas fee when depositGas is zero', () => {
+    expect(
+      result.fees.some((f) => f.token === '1:0x0000000000000000000000000000000000000000')
+    ).toBe(false);
   });
 });
 

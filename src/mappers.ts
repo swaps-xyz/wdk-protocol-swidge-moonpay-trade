@@ -190,6 +190,26 @@ export function toSwidgeQuote(response: GetQuoteResponse): SwidgeQuote {
 
 // ─── swidge mapper ─────────────────────────────────────────────────────────────
 
+/** SwapsXYZ native-token sentinel address, used to denominate the deposit-submission gas fee. */
+export const NATIVE_TOKEN_ADDRESS = '0x0000000000000000000000000000000000000000';
+
+/**
+ * Build the deposit-submission gas fee entry (paid by the wallet account in the source chain's
+ * native token, not included in the provider's quoted amounts), or `null` when the gas is zero
+ * (e.g. sponsored gasless accounts). The provider `bridgeFee` does not cover this cost.
+ */
+export function nativeGasFee(srcChainId: number, gas: bigint): SwidgeFee | null {
+  if (gas <= 0n) return null;
+  return {
+    type: 'network',
+    amount: gas,
+    token: `${srcChainId}:${NATIVE_TOKEN_ADDRESS}`,
+    chain: srcChainId,
+    included: false,
+    description: 'deposit submission gas',
+  };
+}
+
 /**
  * Map POST /api/postQuote + POST /api/postSwap responses to SwidgeResult.
  *
@@ -199,6 +219,7 @@ export function toSwidgeQuote(response: GetQuoteResponse): SwidgeQuote {
  * @param fromDecimals - Decimals of the source token (used to parse fee strings).
  * @param toDecimals - Decimals of the destination token (used to parse amountTo).
  * @param sourceTxHash - On-chain hash of the deposit transfer the wallet just broadcast.
+ * @param depositGas - Gas the account paid to submit the deposit; added as a network fee when non-zero.
  */
 export function toSwidgeResult(
   quote: PostQuoteResponse,
@@ -207,7 +228,8 @@ export function toSwidgeResult(
   srcTokenAddress: string,
   fromDecimals: number,
   toDecimals: number,
-  sourceTxHash: string
+  sourceTxHash: string,
+  depositGas: bigint
 ): SwidgeResult {
   const fromToken = `${srcChainId}:${srcTokenAddress}`;
   const fees: SwidgeFee[] = [
@@ -228,6 +250,9 @@ export function toSwidgeResult(
   if (protocolFeeAmount > 0n) {
     fees.push({ type: 'other', amount: protocolFeeAmount, token: fromToken, chain: srcChainId });
   }
+  // The deposit-submission gas is not covered by the provider's bridgeFee; surface it.
+  const gasFee = nativeGasFee(srcChainId, depositGas);
+  if (gasFee) fees.push(gasFee);
 
   // id is the provider tracking ID (used by getSwidgeStatus); hash/transactions carry the
   // real on-chain source-deposit hash from the wallet transfer. No approval entry — the

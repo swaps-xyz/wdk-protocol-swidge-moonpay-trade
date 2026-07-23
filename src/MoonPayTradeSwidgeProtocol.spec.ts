@@ -3,6 +3,7 @@ import {
   AccountRequiredError,
   FeeLimitExceededError,
   InvalidTokenIdError,
+  MinAmountOutNotMetError,
   ProviderApiError,
   UnauthorizedDepositAmountError,
   UnknownStatusError,
@@ -26,6 +27,8 @@ class MockWritableAccount {
   getAddress = vi.fn().mockResolvedValue('0xSender');
   transfer = vi.fn().mockResolvedValue({ hash: '0xSourceTxHash', fee: 100n });
   sendTransaction = vi.fn().mockResolvedValue({ hash: '0xNativeTxHash', fee: 100n });
+  quoteTransfer = vi.fn().mockResolvedValue({ fee: 50n });
+  quoteSendTransaction = vi.fn().mockResolvedValue({ fee: 50n });
 }
 class WalletAccountEvm extends MockWritableAccount {}
 class WalletAccountEvmErc4337 extends MockWritableAccount {}
@@ -218,6 +221,20 @@ describe('quoteSwidge', () => {
     expect(quote.toTokenAmount).toStrictEqual(980000n);
     expect(quote.toTokenAmountMin).toStrictEqual(975000n);
     expect(quote.fees.length).toBeGreaterThan(0);
+    // No account bound → no deposit gas estimate.
+    expect(quote.fees.some((f) => f.description === 'deposit submission gas')).toBe(false);
+  });
+
+  it('estimates and includes the deposit gas fee when an account is bound', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(mockFullAccount as never, CONFIG);
+    const quote = await proto.quoteSwidge({
+      fromToken: FROM_TOKEN,
+      toToken: TO_TOKEN,
+      fromTokenAmount: 1000000n,
+    });
+    const gasFee = quote.fees.find((f) => f.description === 'deposit submission gas');
+    expect(gasFee).toMatchObject({ type: 'network', amount: 50n, included: false });
+    expect(mockFullAccount.quoteTransfer).toHaveBeenCalled();
   });
 
   it.each([
@@ -441,6 +458,48 @@ describe('swidge', () => {
     ).rejects.toThrow(UnauthorizedDepositAmountError);
     expect(mockFullAccount.transfer).not.toHaveBeenCalled();
     expect(mockFullAccount.sendTransaction).not.toHaveBeenCalled();
+  });
+
+  it('includes the deposit submission gas as a native-token network fee in the result', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(mockFullAccount as never, CONFIG);
+    const result = await proto.swidge({
+      fromToken: FROM_TOKEN,
+      toToken: TO_TOKEN,
+      fromTokenAmount: 1000000n,
+    });
+    const gasFee = result.fees.find((f) => f.description === 'deposit submission gas');
+    expect(gasFee).toMatchObject({
+      type: 'network',
+      amount: 100n,
+      token: '1:0x0000000000000000000000000000000000000000',
+      included: false,
+    });
+  });
+
+  it('throws MinAmountOutNotMetError when the quote falls short of minAmountOut', async () => {
+    // Quote amountTo "0.98" = 980000; slippage 0.5% => guaranteed 975100. minAmountOut 980000 > that.
+    const proto = new MoonPayTradeSwidgeProtocol(mockFullAccount as never, CONFIG);
+    await expect(
+      proto.swidge({
+        fromToken: FROM_TOKEN,
+        toToken: TO_TOKEN,
+        fromTokenAmount: 1000000n,
+        minAmountOut: 980000n,
+      })
+    ).rejects.toThrow(MinAmountOutNotMetError);
+    expect(mockFullAccount.transfer).not.toHaveBeenCalled();
+  });
+
+  it('allows the swap when minAmountOut is met', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(mockFullAccount as never, CONFIG);
+    await expect(
+      proto.swidge({
+        fromToken: FROM_TOKEN,
+        toToken: TO_TOKEN,
+        fromTokenAmount: 1000000n,
+        minAmountOut: 970000n, // below the 975100 guaranteed floor
+      })
+    ).resolves.toBeDefined();
   });
 
   it('throws AccountRequiredError with no account', async () => {
@@ -702,9 +761,10 @@ describe('bridge (legacy delegation)', () => {
       amount: 1000000n,
       recipient: '0xRecipient',
     });
-    // fee = network fees (bridgeFee mock = 500n), bridgeFee = protocol fees (applicationFee mock = 3000n)
+    // fee = sum of network fees: provider bridgeFee (500n) + deposit submission gas (mock 100n) = 600n.
+    // bridgeFee = protocol fees (applicationFee mock = 3000n).
     expect(result.hash).toBe('swap-xyz');
-    expect(result.fee).toStrictEqual(500n);
+    expect(result.fee).toStrictEqual(600n);
     expect(result.bridgeFee).toStrictEqual(3000n);
   });
 });
