@@ -11,13 +11,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - `swidge()` now **executes** the operation: after `POST /api/postQuote` + `POST /api/postSwap` it submits the source-token deposit to the provider's `depositAddress` using the account's own primitives, instead of returning without moving funds. `SwidgeResult.hash` and `transactions[source].hash` now carry the real on-chain source-deposit transaction hash (previously the `swapId` tracking id); `id` remains the tracking id for `getSwidgeStatus`.
-- **Breaking:** `swidge()` requires a full, writable **concrete** WDK wallet account — one of `WalletAccountEvm`, `WalletAccountEvmErc4337`, `WalletAccountTron`, `WalletAccountTronGasfree`, `WalletAccountBtc`, `WalletAccountTon`, `WalletAccountSolana`, or `WalletAccountSolanaGasless`. Read-only / absent / unrecognised accounts throw `AccountRequiredError`.
+- **Breaking:** `swidge()` requires a full, writable **concrete** WDK wallet account — one of `WalletAccountEvm`, `WalletAccountEvmErc4337`, `WalletAccountTron`, `WalletAccountTronGasfree`, `WalletAccountBtc`, `WalletAccountTon`, `WalletAccountSolana`, or `WalletAccountSolanaGasless`. The constructor is typed to these concrete accounts; read-only / absent / unrecognised accounts throw `AccountRequiredError`.
+- The wallet packages are declared as optional `peerDependencies` (not bundled); the consumer installs the one(s) for their chain.
+- Upgraded `@tetherto/wdk-wallet` to `1.0.0-beta.15`.
+- Token/chain list caches are now per-instance (previously module-level statics); `clearCache()` is an instance method.
+- `fromToken` / `toToken` accept a plain address with the chain supplied via `fromChain` / `toChain` (defaulting to the source chain); the `"<chainId>:<address>"` form remains supported.
+- Tests relocated to a top-level `tests/` directory (`tests/integration/` for integration specs).
 
 ### Added
 - **Multi-VM deposit submission.** Native source coins are sent via the account's `sendTransaction` (`{ to, value }`; TON carries the deposit memo in `body`; ERC-4337 uses the user-operation batch form); tokens via `transfer`. **Gasless deposits** (ERC-4337 sponsorship, Tron Gasfree, Solana Gasless) are applied automatically by the account per how the consumer constructed it — the module passes no gasless parameters.
-- `accountKind` / `isWritableAccount` (`src/account-kind.ts`) — resolve the concrete account type by class name (no dependency on the wallet packages).
+- **Deposit submission gas** surfaced as a `network` `SwidgeFee` in the source chain's native token (`included: false`), since the provider `bridgeFee` does not cover it. `swidge()` reports the actual gas; `quoteSwidge()` best-effort estimates it when an account is bound. Omitted when zero (sponsored gasless).
+- **minAmountOut guard:** `swidge()` throws `MinAmountOutNotMetError` when the fresh quote's guaranteed output falls below `options.minAmountOut`.
+- **Bare runtime support:** a `bare` export condition (`dist/bare.mjs`) that loads `bare-node-runtime`.
+- `MoonPayTradeSwidgeOptions` (adds optional `fromChain`), plus the account-union types, exported for consumers.
+- `accountKind` / `isWritableAccount` (`src/account-kind.ts`) — resolve the concrete account type by class name (no runtime dependency on the wallet packages).
 - `UnsupportedDepositError` — thrown by `swidge()` when the deposit requires a memo/tag that the chosen account/path cannot attach (a token deposit, or a memo on a non-memo VM), preventing fund loss.
 - `UnauthorizedDepositAmountError` — in exact-in, `swidge()` refuses to transfer if the API-returned source amount exceeds the user-authorised `fromTokenAmount`, guarding against a tampered/MITM API inflating the deposit beyond user intent.
+- All error types (including the three above and `MinAmountOutNotMetError`) are exported from the package entry.
 
 ## [0.1.2] - 2026-07-14
 

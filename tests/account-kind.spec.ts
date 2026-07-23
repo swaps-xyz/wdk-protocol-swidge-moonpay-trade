@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { accountKind } from './account-kind.js';
+import { accountKind } from '../src/account-kind.js';
 
 // Stub classes whose names match the concrete WDK wallet account classes. accountKind
 // discriminates by constructor name, so these reproduce the real matching behaviour.

@@ -40,10 +40,10 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import MoonPayTradeSwidgeProtocol from './MoonPayTradeSwidgeProtocol.js';
+import MoonPayTradeSwidgeProtocol from '../../src/MoonPayTradeSwidgeProtocol.js';
 
 // Load .env from the package root so the suite can be triggered by populating that file.
-const envPath = join(dirname(fileURLToPath(import.meta.url)), '..', '.env');
+const envPath = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '.env');
 if (existsSync(envPath)) {
   for (const line of readFileSync(envPath, 'utf8').split('\n')) {
     const trimmed = line.trim();

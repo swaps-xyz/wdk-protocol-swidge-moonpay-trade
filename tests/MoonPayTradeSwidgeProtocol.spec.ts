@@ -8,8 +8,8 @@ import {
   UnauthorizedDepositAmountError,
   UnknownStatusError,
   UnsupportedDepositError,
-} from './errors.js';
-import MoonPayTradeSwidgeProtocol from './MoonPayTradeSwidgeProtocol.js';
+} from '../src/errors.js';
+import MoonPayTradeSwidgeProtocol from '../src/MoonPayTradeSwidgeProtocol.js';
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 

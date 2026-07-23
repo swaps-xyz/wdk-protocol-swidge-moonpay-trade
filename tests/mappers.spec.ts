@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { InvalidTokenIdError, UnknownStatusError } from './errors.js';
+import { InvalidTokenIdError, UnknownStatusError } from '../src/errors.js';
 import {
   parseTokenId,
   resolveToken,
@@ -8,7 +8,7 @@ import {
   toSwidgeStatusResult,
   toSwidgeSupportedChain,
   toSwidgeSupportedToken,
-} from './mappers.js';
+} from '../src/mappers.js';
 
 // ─── parseTokenId ─────────────────────────────────────────────────────────────
 
