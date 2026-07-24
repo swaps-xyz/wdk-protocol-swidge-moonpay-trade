@@ -484,7 +484,8 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
 
     if (fromInfo.isNative) {
       // Native coin → value transfer. Every VM's native tx is { to, value }; only TON carries a
-      // deposit memo (in `body`). ERC-4337 submits via a user-operation batch (array form).
+      // deposit memo (in `body`). A single tx works for every account, including ERC-4337 (it
+      // wraps the one call in a user operation), so no batch/array form is needed for one deposit.
       if (memo && kind !== 'ton') {
         throw new UnsupportedDepositError(swap.depositAddress);
       }
@@ -493,10 +494,7 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
         value: sourceAmount,
         ...(kind === 'ton' && memo ? { body: memo } : {}),
       };
-      const result =
-        kind === 'evm-4337'
-          ? await account.sendTransaction([{ to: swap.depositAddress, value: sourceAmount }])
-          : await account.sendTransaction(nativeTx);
+      const result = await account.sendTransaction(nativeTx);
       sourceTxHash = result.hash;
       depositGas = BigInt(result.fee ?? 0n);
     } else {

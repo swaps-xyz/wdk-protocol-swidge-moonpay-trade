@@ -406,7 +406,7 @@ describe('swidge', () => {
     expect(result.hash).toBe('0xNativeTxHash');
   });
 
-  it('submits a native ERC-4337 deposit via the user-operation batch (array) form', async () => {
+  it('submits a native ERC-4337 deposit via sendTransaction with a single tx', async () => {
     const account = new WalletAccountEvmErc4337();
     const proto = new MoonPayTradeSwidgeProtocol(account as never, CONFIG);
     await proto.swidge({
@@ -414,9 +414,11 @@ describe('swidge', () => {
       toToken: TO_TOKEN,
       fromTokenAmount: 1000000000000000000n,
     });
-    expect(account.sendTransaction).toHaveBeenCalledWith([
-      { to: '0xDepositAddress', value: 1000000000000000000n },
-    ]);
+    // ERC-4337 accepts a single tx (wrapped in a one-call user operation); no array needed.
+    expect(account.sendTransaction).toHaveBeenCalledWith({
+      to: '0xDepositAddress',
+      value: 1000000000000000000n,
+    });
   });
 
   it('attaches the deposit memo to a native TON deposit via sendTransaction body', async () => {
