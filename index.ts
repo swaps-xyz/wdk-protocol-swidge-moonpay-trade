@@ -23,11 +23,11 @@ export {
   UnauthorizedDepositAmountError,
   UnknownStatusError,
   UnsupportedDepositError,
-} from './errors.js';
+} from './src/errors.js';
 export type {
   MoonPayTradeConfig,
   MoonPayTradeSwidgeOptions,
   SwidgeReadOnlyAccount,
   SwidgeWritableAccount,
-} from './MoonPayTradeSwidgeProtocol.js';
-export { default, default as MoonPayTradeSwidgeProtocol } from './MoonPayTradeSwidgeProtocol.js';
+} from './src/MoonPayTradeSwidgeProtocol.js';
+export { default, default as MoonPayTradeSwidgeProtocol } from './src/MoonPayTradeSwidgeProtocol.js';

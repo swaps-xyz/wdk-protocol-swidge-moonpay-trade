@@ -1,11 +1,12 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
-    "rootDir": "src",
+    "rootDir": ".",
     "outDir": "./dist",
     "noEmit": false,
     "emitDeclarationOnly": true,
     "allowImportingTsExtensions": false
   },
-  "exclude": ["dist", "node_modules", "src/**/*.spec.ts", "src/**/*.test.ts"]
+  "include": ["index.ts", "bare.ts", "src"],
+  "exclude": ["dist", "node_modules", "tests"]
 }
