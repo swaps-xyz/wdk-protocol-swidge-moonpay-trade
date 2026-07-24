@@ -14,7 +14,7 @@
 
 // Bare runtime entry point (Tether Wallet runs WDK modules in Bare). Node.js APIs are
 // provided by bare-node-runtime; everything else is re-exported from the main entry.
-import 'bare-node-runtime';
+import 'bare-node-runtime/global';
 
 export * from './index.js';
 export { default } from './index.js';
