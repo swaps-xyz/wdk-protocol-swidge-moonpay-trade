@@ -47,7 +47,13 @@ import type {
 } from '@tetherto/wdk-wallet/protocols';
 import { SwidgeProtocol } from '@tetherto/wdk-wallet/protocols';
 
-import { accountKind, isWritableAccount, type MaybeWalletAccount } from './account-kind.js';
+import type { IWalletAccount } from '@tetherto/wdk-wallet';
+import {
+  accountKind,
+  isWritableAccount,
+  type AccountKind,
+  type MaybeWalletAccount,
+} from './account-kind.js';
 import {
   AccountRequiredError,
   FeeLimitExceededError,
@@ -62,6 +68,7 @@ import {
   type GetQuoteResponse,
   type GetStatusResponse,
   type GetTokenListItem,
+  type ParsedQuoteAmounts,
   type PostQuoteResponse,
   type PostSwapResponse,
   nativeGasFee,
@@ -285,6 +292,184 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
     return BigInt(quoted.fee ?? 0n);
   }
 
+  // ─── swidge/quoteSwidge phases ────────────────────────────────────────────────
+
+  /** Resolve source/destination chain + token from the options (plain address or chainId:address). */
+  #resolveRoute(options: MoonPayTradeSwidgeOptions): {
+    srcChainId: number;
+    srcToken: string;
+    dstChainId: number;
+    dstToken: string;
+  } {
+    const { chainId: srcChainId, address: srcToken } = resolveToken(
+      options.fromToken,
+      options.fromChain
+    );
+    const { chainId: dstChainId, address: dstToken } = resolveToken(
+      options.toToken,
+      options.toChain ?? srcChainId
+    );
+    return { srcChainId, srcToken, dstChainId, dstToken };
+  }
+
+  /**
+   * POST /api/postQuote, then parse+validate every returned amount into base-unit bigints. Parsing
+   * up front means a malformed decimal fails here, before any deposit is submitted.
+   */
+  async #requestQuote(params: {
+    route: { srcChainId: number; srcToken: string; dstChainId: number; dstToken: string };
+    decimalAmount: string;
+    fromDecimals: number;
+    toDecimals: number;
+    senderAddress: string;
+    recipient: string;
+    slippage: number;
+    refundAddress?: string;
+  }): Promise<{ quoteId: string; amounts: ParsedQuoteAmounts }> {
+    const { route, fromDecimals, toDecimals } = params;
+    const quote = await this.#post<PostQuoteResponse>('/api/postQuote', {
+      fromChainId: route.srcChainId,
+      fromToken: route.srcToken,
+      toChainId: route.dstChainId,
+      toToken: route.dstToken,
+      amount: params.decimalAmount,
+      tradeMethod: 'float',
+      slippage: params.slippage,
+      senderAddress: params.senderAddress,
+      receiverAddress: params.recipient,
+      ...(params.refundAddress ? { refundAddress: params.refundAddress } : {}),
+    });
+    return {
+      quoteId: quote.quoteId,
+      amounts: {
+        amount: parseDecimalFeeToBaseUnits(quote.amount, fromDecimals),
+        amountTo: parseDecimalFeeToBaseUnits(quote.amountTo, toDecimals),
+        applicationFee: parseDecimalFeeToBaseUnits(quote.applicationFee, fromDecimals),
+        protocolFee: parseDecimalFeeToBaseUnits(quote.protocolFee, fromDecimals),
+        bridgeFee: parseDecimalFeeToBaseUnits(quote.bridgeFee, fromDecimals),
+      },
+    };
+  }
+
+  /** POST /api/postSwap to create the swap and obtain the deposit address. */
+  async #createSwap(params: {
+    quoteId: string;
+    senderAddress: string;
+    recipient: string;
+    slippage: number;
+    refundAddress?: string;
+  }): Promise<PostSwapResponse> {
+    return this.#post<PostSwapResponse>('/api/postSwap', {
+      quoteId: params.quoteId,
+      senderAddress: params.senderAddress,
+      receiverAddress: params.recipient,
+      ...(params.refundAddress ? { refundAddress: params.refundAddress } : {}),
+      slippage: params.slippage,
+    });
+  }
+
+  /** Reject if the quoted fees exceed the configured per-call or constructor bps limits. */
+  #assertFeeLimits(
+    amounts: ParsedQuoteAmounts,
+    inputAmount: bigint,
+    config?: SwidgeProtocolConfig
+  ): void {
+    const maxProtocolBps =
+      config?.maxProtocolFeeBps !== undefined
+        ? BigInt(config.maxProtocolFeeBps)
+        : this.#maxProtocolFeeBps;
+    const maxNetworkBps =
+      config?.maxNetworkFeeBps !== undefined
+        ? BigInt(config.maxNetworkFeeBps)
+        : this.#maxNetworkFeeBps;
+    if (maxProtocolBps === undefined && maxNetworkBps === undefined) return;
+
+    const bps = (fee: bigint) => (fee * 10000n) / inputAmount;
+    if (maxProtocolBps !== undefined) {
+      const actual = bps(amounts.applicationFee);
+      if (actual > maxProtocolBps) throw new FeeLimitExceededError('protocol', actual, maxProtocolBps);
+    }
+    if (maxNetworkBps !== undefined) {
+      const actual = bps(amounts.bridgeFee);
+      if (actual > maxNetworkBps) throw new FeeLimitExceededError('network', actual, maxNetworkBps);
+    }
+  }
+
+  /** Reject if the quote's guaranteed output (expected minus slippage) is below `minAmountOut`. */
+  #assertMinAmountOut(
+    amounts: ParsedQuoteAmounts,
+    minAmountOut: bigint | number | undefined,
+    slippage: number
+  ): void {
+    if (minAmountOut === undefined) return;
+    const slippageBps = BigInt(Math.round(slippage * 10000));
+    const guaranteedOut = amounts.amountTo - (amounts.amountTo * slippageBps) / 10000n;
+    if (guaranteedOut < BigInt(minAmountOut)) {
+      throw new MinAmountOutNotMetError(BigInt(minAmountOut), guaranteedOut);
+    }
+  }
+
+  /**
+   * Submit the source-token deposit to the deposit address using the account's own primitives, and
+   * return the on-chain hash plus the gas the account paid. Native coins go via `sendTransaction`
+   * ({ to, value }; TON carries the memo in `body`); tokens via `transfer`. `transfer` cannot carry
+   * a memo, so a memo-requiring token deposit is refused.
+   */
+  async #submitDeposit(params: {
+    account: IWalletAccount;
+    kind: AccountKind | null;
+    srcToken: string;
+    isNative: boolean;
+    amount: bigint;
+    deposit: PostSwapResponse;
+  }): Promise<{ hash: string; fee: bigint }> {
+    const { account, kind, srcToken, isNative, amount, deposit } = params;
+    const memo = deposit.depositAddressMemo;
+
+    if (isNative) {
+      if (memo && kind !== 'ton') throw new UnsupportedDepositError(deposit.depositAddress);
+      // A single tx works for every account, including ERC-4337 (wrapped in a user operation).
+      const tx = {
+        to: deposit.depositAddress,
+        value: amount,
+        ...(kind === 'ton' && memo ? { body: memo } : {}),
+      };
+      const { hash, fee } = await account.sendTransaction(tx);
+      return { hash, fee: BigInt(fee ?? 0n) };
+    }
+
+    if (memo) throw new UnsupportedDepositError(deposit.depositAddress);
+    const { hash, fee } = await account.transfer({
+      token: srcToken,
+      recipient: deposit.depositAddress,
+      amount,
+    });
+    return { hash, fee: BigInt(fee ?? 0n) };
+  }
+
+  /**
+   * Best-effort: append the estimated deposit-submission gas to the quote's fees when an account is
+   * bound. Must not break quoting; a failure is warned and the fee omitted.
+   */
+  async #appendGasEstimate(
+    quote: SwidgeQuote,
+    srcChainId: number,
+    srcToken: string,
+    tokenLabel: string
+  ): Promise<void> {
+    if (!this._account) return;
+    try {
+      const gas = await this.#estimateDepositGas(this._account, srcChainId, srcToken, quote.fromTokenAmount);
+      const gasFee = nativeGasFee(srcChainId, gas);
+      if (gasFee) quote.fees.push(gasFee);
+    } catch (err) {
+      console.warn(
+        `[wdk-protocol-swidge-moonpay-trade] deposit gas estimate failed for ${tokenLabel}; quote omits it:`,
+        err
+      );
+    }
+  }
+
   /**
    * Returns a non-binding quote for a swap or bridge operation.
    *
@@ -297,48 +482,20 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
    * @throws {ProviderApiError} If the SwapsXYZ API request fails.
    */
   override async quoteSwidge(options: MoonPayTradeSwidgeOptions): Promise<SwidgeQuote> {
-    const { chainId: srcChainId, address: srcToken } = resolveToken(options.fromToken, options.fromChain);
-    const { chainId: dstChainId, address: dstToken } = resolveToken(
-      options.toToken,
-      options.toChain ?? srcChainId
-    );
-
+    const route = this.#resolveRoute(options);
     const exactIn = options.fromTokenAmount !== undefined;
-    const amount = String(exactIn ? options.fromTokenAmount : options.toTokenAmount);
-    const swapDirection = exactIn ? 'exact-amount-in' : 'exact-amount-out';
 
     const response = await this.#get<GetQuoteResponse>('/api/getQuote', {
-      srcToken,
-      srcChainId: String(srcChainId),
-      dstToken,
-      dstChainId: String(dstChainId),
-      amount,
-      swapDirection,
+      srcToken: route.srcToken,
+      srcChainId: String(route.srcChainId),
+      dstToken: route.dstToken,
+      dstChainId: String(route.dstChainId),
+      amount: String(exactIn ? options.fromTokenAmount : options.toTokenAmount),
+      swapDirection: exactIn ? 'exact-amount-in' : 'exact-amount-out',
     });
 
     const quote = toSwidgeQuote(response);
-
-    // Best-effort: include the deposit submission gas (not covered by the provider fees) when an
-    // account is bound to estimate it. The estimate must not break quoting, but a failure is
-    // surfaced via a warning rather than swallowed silently, and the fee is simply omitted.
-    if (this._account) {
-      try {
-        const gas = await this.#estimateDepositGas(
-          this._account,
-          srcChainId,
-          srcToken,
-          quote.fromTokenAmount
-        );
-        const gasFee = nativeGasFee(srcChainId, gas);
-        if (gasFee) quote.fees.push(gasFee);
-      } catch (err) {
-        console.warn(
-          `[wdk-protocol-swidge-moonpay-trade] deposit gas estimate failed for ${options.fromToken}; quote omits it:`,
-          err
-        );
-      }
-    }
-
+    await this.#appendGasEstimate(quote, route.srcChainId, route.srcToken, options.fromToken);
     return quote;
   }
 
@@ -366,163 +523,71 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
     options: MoonPayTradeSwidgeOptions,
     config?: SwidgeProtocolConfig
   ): Promise<SwidgeResult> {
-    // Require a writable concrete account; read-only/absent/unrecognised is rejected. The typed
-    // guard narrows `this._account` to the primitives swidge submits with (no cast, no unknown).
+    // Require a writable concrete account (read-only/absent/unrecognised is rejected). The typed
+    // guard narrows `this._account` to the primitives the deposit is submitted with.
     if (!isWritableAccount(this._account)) {
       throw new AccountRequiredError();
     }
     const account = this._account;
     const kind = accountKind(account);
 
-    const { chainId: srcChainId, address: srcToken } = resolveToken(options.fromToken, options.fromChain);
-    const { chainId: dstChainId, address: dstToken } = resolveToken(
-      options.toToken,
-      options.toChain ?? srcChainId
-    );
+    const route = this.#resolveRoute(options);
+    const exactIn = options.fromTokenAmount !== undefined;
+    // exactIn narrows which field is defined — fallback to 0n satisfies the type but is unreachable.
+    const rawAmount = exactIn ? (options.fromTokenAmount ?? 0n) : (options.toTokenAmount ?? 0n);
+    const slippage = options.slippage ?? DEFAULT_SLIPPAGE;
 
     const senderAddress = await account.getAddress();
     // Default recipient to sender — postQuote requires receiverAddress for readyToSwap=true.
     const recipient = options.recipient ?? senderAddress;
 
-    // Fetch token info in parallel (cached after first call). Source needs the native flag to
-    // pick the deposit primitive; destination only needs decimals.
+    // Source needs the native flag to choose the deposit primitive; destination only needs decimals.
     const [fromInfo, toDecimals] = await Promise.all([
-      this.#fetchTokenInfo(srcChainId, srcToken),
-      this.#fetchTokenDecimals(dstChainId, dstToken),
+      this.#fetchTokenInfo(route.srcChainId, route.srcToken),
+      this.#fetchTokenDecimals(route.dstChainId, route.dstToken),
     ]);
     const fromDecimals = fromInfo.decimals;
+    // postQuote expects a human-readable decimal amount (e.g. "1.5"), not a base-unit bigint.
+    const decimalAmount = formatBaseUnitsToDecimal(BigInt(rawAmount), exactIn ? fromDecimals : toDecimals);
 
-    // postQuote expects human-readable decimal amounts (e.g. "1.5"), not base-unit bigints.
-    const exactIn = options.fromTokenAmount !== undefined;
-    // exactIn narrows which field is defined — fallback to 0n satisfies the type but is unreachable.
-    const rawAmount = exactIn ? (options.fromTokenAmount ?? 0n) : (options.toTokenAmount ?? 0n);
-    const decimalAmount = formatBaseUnitsToDecimal(
-      BigInt(rawAmount),
-      exactIn ? fromDecimals : toDecimals
-    );
-
-    // Step 1: get quote + quoteId
-    const quote = await this.#post<PostQuoteResponse>('/api/postQuote', {
-      fromChainId: srcChainId,
-      fromToken: srcToken,
-      toChainId: dstChainId,
-      toToken: dstToken,
-      amount: decimalAmount,
-      tradeMethod: 'float',
-      slippage: options.slippage ?? DEFAULT_SLIPPAGE,
+    // 1. Quote: fetch and parse/validate every amount up front, before any funds move.
+    const { quoteId, amounts } = await this.#requestQuote({
+      route,
+      decimalAmount,
+      fromDecimals,
+      toDecimals,
       senderAddress,
-      receiverAddress: recipient,
-      ...(options.refundAddress ? { refundAddress: options.refundAddress } : {}),
+      recipient,
+      slippage,
+      refundAddress: options.refundAddress,
     });
 
-    // Parse and validate every amount from the quote up front — before submitting the deposit — so
-    // a malformed decimal string throws here rather than after funds have already moved.
-    const amounts = {
-      amount: parseDecimalFeeToBaseUnits(quote.amount, fromDecimals),
-      amountTo: parseDecimalFeeToBaseUnits(quote.amountTo, toDecimals),
-      applicationFee: parseDecimalFeeToBaseUnits(quote.applicationFee, fromDecimals),
-      protocolFee: parseDecimalFeeToBaseUnits(quote.protocolFee, fromDecimals),
-      bridgeFee: parseDecimalFeeToBaseUnits(quote.bridgeFee, fromDecimals),
-    };
-
-    // Fee guards — per-call config takes precedence over constructor config.
-    const maxProtocolBps =
-      config?.maxProtocolFeeBps !== undefined
-        ? BigInt(config.maxProtocolFeeBps)
-        : this.#maxProtocolFeeBps;
-    const maxNetworkBps =
-      config?.maxNetworkFeeBps !== undefined
-        ? BigInt(config.maxNetworkFeeBps)
-        : this.#maxNetworkFeeBps;
-
-    if (maxProtocolBps !== undefined || maxNetworkBps !== undefined) {
-      // Exact-in: use rawAmount directly — user-controlled, not subject to API tampering.
-      // Exact-out: use amounts.amount — API-computed source input, no user-supplied alternative.
-      const inputBigInt = exactIn ? BigInt(rawAmount) : amounts.amount;
-      const bps = (fee: bigint) => (fee * 10000n) / inputBigInt;
-
-      if (maxProtocolBps !== undefined) {
-        const actual = bps(amounts.applicationFee);
-        if (actual > maxProtocolBps)
-          throw new FeeLimitExceededError('protocol', actual, maxProtocolBps);
-      }
-      if (maxNetworkBps !== undefined) {
-        const actual = bps(amounts.bridgeFee);
-        if (actual > maxNetworkBps)
-          throw new FeeLimitExceededError('network', actual, maxNetworkBps);
-      }
+    // 2. Validate the quote against the caller's limits, all before the swap is created.
+    this.#assertFeeLimits(amounts, exactIn ? BigInt(rawAmount) : amounts.amount, config);
+    this.#assertMinAmountOut(amounts, options.minAmountOut, slippage);
+    // Exact-in: never transfer more than the user authorised, even if the API inflates the amount.
+    // (Exact-out has no user-supplied source amount to bound against — the API computes the input.)
+    if (exactIn && amounts.amount > BigInt(rawAmount)) {
+      throw new UnauthorizedDepositAmountError(BigInt(rawAmount), amounts.amount);
     }
 
-    // minAmountOut guard: reject if the fresh quote's guaranteed output (expected out minus
-    // slippage) falls below the caller's floor. Protects quote-then-swidge flows from adverse
-    // rate moves between the two calls.
-    if (options.minAmountOut !== undefined) {
-      const slippage = options.slippage ?? DEFAULT_SLIPPAGE;
-      const slippageBps = BigInt(Math.round(slippage * 10000));
-      const guaranteedOut = amounts.amountTo - (amounts.amountTo * slippageBps) / 10000n;
-      if (guaranteedOut < BigInt(options.minAmountOut)) {
-        throw new MinAmountOutNotMetError(BigInt(options.minAmountOut), guaranteedOut);
-      }
-    }
-
-    // Step 2: create the swap
-    const swap = await this.#post<PostSwapResponse>('/api/postSwap', {
-      quoteId: quote.quoteId,
+    // 3. Create the swap (deposit address), submit the deposit, and assemble the result.
+    const swap = await this.#createSwap({
+      quoteId,
       senderAddress,
-      receiverAddress: recipient,
-      ...(options.refundAddress ? { refundAddress: options.refundAddress } : {}),
-      slippage: options.slippage ?? DEFAULT_SLIPPAGE,
+      recipient,
+      slippage,
+      refundAddress: options.refundAddress,
     });
-
-    // Step 3: submit the source-token deposit to the provider's deposit address using the
-    // account's own primitives. Gasless (ERC-4337 sponsorship, Tron Gasfree, Solana Gasless)
-    // is applied automatically by the account per how the consumer constructed it. The source
-    // amount equals quote.amount (what toSwidgeResult reports as fromTokenAmount), so the
-    // result and the on-chain transfer stay consistent.
-    const sourceAmount = amounts.amount;
-    // Trust boundary: in exact-in the user authorised `rawAmount`. `amounts.amount` is API-returned;
-    // never transfer more than the user authorised, even if the API inflates it. (Exact-out has no
-    // user-supplied source amount to bound against — the API computes the input by design.)
-    if (exactIn && sourceAmount > BigInt(rawAmount)) {
-      throw new UnauthorizedDepositAmountError(BigInt(rawAmount), sourceAmount);
-    }
-    const memo = swap.depositAddressMemo;
-    let sourceTxHash: string;
-    // Gas the account paid to submit the deposit. Native token of the source chain (EOA);
-    // gasless accounts (ERC-4337 / Tron Gasfree / Solana Gasless) typically report 0.
-    let depositGas = 0n;
-
-    if (fromInfo.isNative) {
-      // Native coin → value transfer. Every VM's native tx is { to, value }; only TON carries a
-      // deposit memo (in `body`). A single tx works for every account, including ERC-4337 (it
-      // wraps the one call in a user operation), so no batch/array form is needed for one deposit.
-      if (memo && kind !== 'ton') {
-        throw new UnsupportedDepositError(swap.depositAddress);
-      }
-      const nativeTx = {
-        to: swap.depositAddress,
-        value: sourceAmount,
-        ...(kind === 'ton' && memo ? { body: memo } : {}),
-      };
-      const result = await account.sendTransaction(nativeTx);
-      sourceTxHash = result.hash;
-      depositGas = BigInt(result.fee ?? 0n);
-    } else {
-      // Token (ERC-20/TRC-20/SPL/Jetton) → token transfer. transfer() has no memo field, so a
-      // token deposit that requires a memo/tag cannot be fulfilled safely — refuse instead.
-      if (memo) {
-        throw new UnsupportedDepositError(swap.depositAddress);
-      }
-      const result = await account.transfer({
-        token: srcToken,
-        recipient: swap.depositAddress,
-        amount: sourceAmount,
-      });
-      sourceTxHash = result.hash;
-      depositGas = BigInt(result.fee ?? 0n);
-    }
-
-    return toSwidgeResult(swap, srcChainId, srcToken, amounts, sourceTxHash, depositGas);
+    const { hash, fee } = await this.#submitDeposit({
+      account,
+      kind,
+      srcToken: route.srcToken,
+      isNative: fromInfo.isNative,
+      amount: amounts.amount,
+      deposit: swap,
+    });
+    return toSwidgeResult(swap, route.srcChainId, route.srcToken, amounts, hash, fee);
   }
 
   /**
