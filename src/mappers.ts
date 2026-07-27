@@ -249,44 +249,46 @@ export function nativeGasFee(srcChainId: number, gas: bigint): SwidgeFee | null 
 }
 
 /**
- * Map POST /api/postQuote + POST /api/postSwap responses to SwidgeResult.
+ * The postQuote amounts, already parsed from decimal strings to base-unit bigints. Parsing (and
+ * thus validation of the decimal strings) happens once, up front, before the deposit is submitted
+ * — so a malformed value can never throw after funds have moved.
+ */
+export interface ParsedQuoteAmounts {
+  /** Source tokens spent (fromToken base units). */
+  amount: bigint;
+  /** Destination tokens received (toToken base units). */
+  amountTo: bigint;
+  /** MoonPay spread (fromToken base units). */
+  applicationFee: bigint;
+  /** Underlying protocol fee (fromToken base units). */
+  protocolFee: bigint;
+  /** Network/bridge fee (fromToken base units). */
+  bridgeFee: bigint;
+}
+
+/**
+ * Build the SwidgeResult from the postSwap response, the pre-parsed quote amounts, and the on-chain
+ * deposit details. Pure assembly: it does no parsing, so it cannot throw after the deposit is sent.
  *
- * postQuote returns decimal strings for all amounts; decimalStringToBigInt converts
- * them back to base-unit bigints using the token's decimals.
- *
- * @param fromDecimals - Decimals of the source token (used to parse fee strings).
- * @param toDecimals - Decimals of the destination token (used to parse amountTo).
+ * @param amounts - The quote amounts, parsed to bigints up front (see {@link ParsedQuoteAmounts}).
  * @param sourceTxHash - On-chain hash of the deposit transfer the wallet just broadcast.
  * @param depositGas - Gas the account paid to submit the deposit; added as a network fee when non-zero.
  */
 export function toSwidgeResult(
-  quote: PostQuoteResponse,
   swap: PostSwapResponse,
   srcChainId: number,
   srcTokenAddress: string,
-  fromDecimals: number,
-  toDecimals: number,
+  amounts: ParsedQuoteAmounts,
   sourceTxHash: string,
   depositGas: bigint
 ): SwidgeResult {
   const fromToken = `${srcChainId}:${srcTokenAddress}`;
   const fees: SwidgeFee[] = [
-    {
-      type: 'protocol',
-      amount: parseDecimalFeeToBaseUnits(quote.applicationFee, fromDecimals),
-      token: fromToken,
-      chain: srcChainId,
-    },
-    {
-      type: 'network',
-      amount: parseDecimalFeeToBaseUnits(quote.bridgeFee, fromDecimals),
-      token: fromToken,
-      chain: srcChainId,
-    },
+    { type: 'protocol', amount: amounts.applicationFee, token: fromToken, chain: srcChainId },
+    { type: 'network', amount: amounts.bridgeFee, token: fromToken, chain: srcChainId },
   ];
-  const protocolFeeAmount = parseDecimalFeeToBaseUnits(quote.protocolFee, fromDecimals);
-  if (protocolFeeAmount > 0n) {
-    fees.push({ type: 'other', amount: protocolFeeAmount, token: fromToken, chain: srcChainId });
+  if (amounts.protocolFee > 0n) {
+    fees.push({ type: 'other', amount: amounts.protocolFee, token: fromToken, chain: srcChainId });
   }
   // The deposit-submission gas is not covered by the provider's bridgeFee; surface it.
   const gasFee = nativeGasFee(srcChainId, depositGas);
@@ -299,8 +301,8 @@ export function toSwidgeResult(
     id: swap.swapId,
     hash: sourceTxHash,
     fees,
-    fromTokenAmount: parseDecimalFeeToBaseUnits(quote.amount, fromDecimals),
-    toTokenAmount: parseDecimalFeeToBaseUnits(quote.amountTo, toDecimals),
+    fromTokenAmount: amounts.amount,
+    toTokenAmount: amounts.amountTo,
     transactions: [{ hash: sourceTxHash, type: 'source' as const, chain: srcChainId }],
   };
 }

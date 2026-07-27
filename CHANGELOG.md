@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Token/chain list caches are now per-instance (previously module-level statics); `clearCache()` is an instance method.
 - `fromToken` / `toToken` accept a plain address with the chain supplied via `fromChain` / `toChain` (defaulting to the source chain); the `"<chainId>:<address>"` form remains supported.
 - Tests relocated to a top-level `tests/` directory (`tests/integration/` for integration specs).
+- `swidge()` parses and validates every quote amount up front, before submitting the deposit, so a malformed amount fails fast instead of throwing in `toSwidgeResult` after funds have already moved (which would lose the `swapId`/tx hash). `toSwidgeResult` now takes pre-parsed amounts and does no parsing.
 
 ### Added
 - **Multi-VM deposit submission.** Native source coins are sent via the account's `sendTransaction` (`{ to, value }`; TON carries the deposit memo in `body`; ERC-4337 uses the user-operation batch form); tokens via `transfer`. **Gasless deposits** (ERC-4337 sponsorship, Tron Gasfree, Solana Gasless) are applied automatically by the account per how the consumer constructed it — the module passes no gasless parameters.

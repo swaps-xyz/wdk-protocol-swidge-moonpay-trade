@@ -54,7 +54,7 @@ const CLASS_NAME_TO_KIND: Record<string, AccountKind> = {
  *
  * Walks the prototype chain so subclasses of a known wallet account still resolve.
  */
-export function accountKind(account: MaybeWalletAccount): AccountKind | null {
+export function accountKind(account: object | null | undefined): AccountKind | null {
   if (!account || typeof account !== 'object') return null;
   let proto: object | null = account;
   while (proto && proto !== Object.prototype) {
@@ -70,6 +70,6 @@ export function accountKind(account: MaybeWalletAccount): AccountKind | null {
  * {@link accountKind} recognises it), narrowing it to `IWalletAccount` so `swidge` can call
  * `sendTransaction`/`transfer`. All concrete WDK accounts implement `IWalletAccount`.
  */
-export function isWritableAccount(account: MaybeWalletAccount): account is IWalletAccount {
+export function isWritableAccount(account: object | null | undefined): account is IWalletAccount {
   return accountKind(account) !== null;
 }

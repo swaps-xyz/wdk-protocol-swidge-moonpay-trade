@@ -125,6 +125,7 @@ const tokens = await protocol.getSupportedTokens({ fromChain: 1 });
 | `AccountRequiredError` | `swidge()` called without a writable concrete WDK wallet account (read-only / absent / unrecognised) |
 | `UnsupportedDepositError` | Deposit requires a memo/tag the chosen account/path cannot attach (token deposit, or memo on a non-memo VM); `.depositAddress` available |
 | `UnauthorizedDepositAmountError` | Exact-in: API-returned source amount exceeds the user-authorised `fromTokenAmount`; `.authorized`, `.actual` available |
+| `MinAmountOutNotMetError` | The fresh quote's guaranteed output is below `options.minAmountOut`; `.minAmountOut`, `.guaranteedAmountOut` available |
 | `FeeLimitExceededError` | Fee guard (`maxProtocolFeeBps` / `maxNetworkFeeBps`) exceeded; `.feeType`, `.actualBps`, `.limitBps` available |
 | `ProviderApiError` | SwapsXYZ API returns a non-2xx response; `.endpoint`, `.status`, `.responseBody` available |
 | `UnknownStatusError` | `getSwidgeStatus()` receives an unrecognised status string; `.rawStatus` available |

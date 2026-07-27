@@ -319,7 +319,8 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
     const quote = toSwidgeQuote(response);
 
     // Best-effort: include the deposit submission gas (not covered by the provider fees) when an
-    // account is bound to estimate it. Left off silently if the estimate fails or is zero.
+    // account is bound to estimate it. The estimate must not break quoting, but a failure is
+    // surfaced via a warning rather than swallowed silently, and the fee is simply omitted.
     if (this._account) {
       try {
         const gas = await this.#estimateDepositGas(
@@ -330,8 +331,11 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
         );
         const gasFee = nativeGasFee(srcChainId, gas);
         if (gasFee) quote.fees.push(gasFee);
-      } catch {
-        // estimate is advisory; a failure here must not break quoting
+      } catch (err) {
+        console.warn(
+          `[wdk-protocol-swidge-moonpay-trade] deposit gas estimate failed for ${options.fromToken}; quote omits it:`,
+          err
+        );
       }
     }
 
@@ -411,6 +415,16 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
       ...(options.refundAddress ? { refundAddress: options.refundAddress } : {}),
     });
 
+    // Parse and validate every amount from the quote up front — before submitting the deposit — so
+    // a malformed decimal string throws here rather than after funds have already moved.
+    const amounts = {
+      amount: parseDecimalFeeToBaseUnits(quote.amount, fromDecimals),
+      amountTo: parseDecimalFeeToBaseUnits(quote.amountTo, toDecimals),
+      applicationFee: parseDecimalFeeToBaseUnits(quote.applicationFee, fromDecimals),
+      protocolFee: parseDecimalFeeToBaseUnits(quote.protocolFee, fromDecimals),
+      bridgeFee: parseDecimalFeeToBaseUnits(quote.bridgeFee, fromDecimals),
+    };
+
     // Fee guards — per-call config takes precedence over constructor config.
     const maxProtocolBps =
       config?.maxProtocolFeeBps !== undefined
@@ -423,20 +437,17 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
 
     if (maxProtocolBps !== undefined || maxNetworkBps !== undefined) {
       // Exact-in: use rawAmount directly — user-controlled, not subject to API tampering.
-      // Exact-out: use quote.amount — API-computed source input, no user-supplied alternative.
-      const inputBigInt = exactIn
-        ? BigInt(rawAmount)
-        : parseDecimalFeeToBaseUnits(quote.amount, fromDecimals);
-      const bps = (fee: string) =>
-        (parseDecimalFeeToBaseUnits(fee, fromDecimals) * 10000n) / inputBigInt;
+      // Exact-out: use amounts.amount — API-computed source input, no user-supplied alternative.
+      const inputBigInt = exactIn ? BigInt(rawAmount) : amounts.amount;
+      const bps = (fee: bigint) => (fee * 10000n) / inputBigInt;
 
       if (maxProtocolBps !== undefined) {
-        const actual = bps(quote.applicationFee);
+        const actual = bps(amounts.applicationFee);
         if (actual > maxProtocolBps)
           throw new FeeLimitExceededError('protocol', actual, maxProtocolBps);
       }
       if (maxNetworkBps !== undefined) {
-        const actual = bps(quote.bridgeFee);
+        const actual = bps(amounts.bridgeFee);
         if (actual > maxNetworkBps)
           throw new FeeLimitExceededError('network', actual, maxNetworkBps);
       }
@@ -446,10 +457,9 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
     // slippage) falls below the caller's floor. Protects quote-then-swidge flows from adverse
     // rate moves between the two calls.
     if (options.minAmountOut !== undefined) {
-      const expectedOut = parseDecimalFeeToBaseUnits(quote.amountTo, toDecimals);
       const slippage = options.slippage ?? DEFAULT_SLIPPAGE;
       const slippageBps = BigInt(Math.round(slippage * 10000));
-      const guaranteedOut = expectedOut - (expectedOut * slippageBps) / 10000n;
+      const guaranteedOut = amounts.amountTo - (amounts.amountTo * slippageBps) / 10000n;
       if (guaranteedOut < BigInt(options.minAmountOut)) {
         throw new MinAmountOutNotMetError(BigInt(options.minAmountOut), guaranteedOut);
       }
@@ -469,8 +479,8 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
     // is applied automatically by the account per how the consumer constructed it. The source
     // amount equals quote.amount (what toSwidgeResult reports as fromTokenAmount), so the
     // result and the on-chain transfer stay consistent.
-    const sourceAmount = parseDecimalFeeToBaseUnits(quote.amount, fromDecimals);
-    // Trust boundary: in exact-in the user authorised `rawAmount`. `quote.amount` is API-returned;
+    const sourceAmount = amounts.amount;
+    // Trust boundary: in exact-in the user authorised `rawAmount`. `amounts.amount` is API-returned;
     // never transfer more than the user authorised, even if the API inflates it. (Exact-out has no
     // user-supplied source amount to bound against — the API computes the input by design.)
     if (exactIn && sourceAmount > BigInt(rawAmount)) {
@@ -512,16 +522,7 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
       depositGas = BigInt(result.fee ?? 0n);
     }
 
-    return toSwidgeResult(
-      quote,
-      swap,
-      srcChainId,
-      srcToken,
-      fromDecimals,
-      toDecimals,
-      sourceTxHash,
-      depositGas
-    );
+    return toSwidgeResult(swap, srcChainId, srcToken, amounts, sourceTxHash, depositGas);
   }
 
   /**

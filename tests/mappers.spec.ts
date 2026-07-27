@@ -66,6 +66,9 @@ const makePayment = (amount: string, address: string, chainId: number) => ({
   address,
   chainId,
   symbol: 'TEST',
+  decimals: 18,
+  name: 'Test Token',
+  isNative: false,
 });
 
 const baseQuoteResponse = {
@@ -136,17 +139,6 @@ describe('toSwidgeQuote', () => {
 
 // ─── toSwidgeResult ───────────────────────────────────────────────────────────
 
-// postQuote returns decimal strings; 6 decimals for both tokens in these fixtures.
-const basePostQuote = {
-  quoteId: 'q-123',
-  amount: '1.0', // 1 USDC (6 decimals) = 1000000 base units
-  amountTo: '0.98', // 0.98 USDT (6 decimals) = 980000 base units
-  applicationFee: '0.003', // = 3000 base units
-  protocolFee: '0',
-  bridgeFee: '0.0005', // = 500 base units
-  expiryUnix: 1800000000,
-};
-
 const basePostSwap = {
   swapId: 'swap-abc',
   depositAddress: '0xdeadbeef',
@@ -156,24 +148,22 @@ const basePostSwap = {
   expiryUnix: 1800000000,
 };
 
-const FROM_DECIMALS = 6;
-const TO_DECIMALS = 6;
 const SOURCE_TX_HASH = '0xSourceTxHash';
 const SRC_ADDRESS = '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48';
+
+// Amounts already parsed to base-unit bigints, as swidge() does before calling toSwidgeResult.
+const baseAmounts = {
+  amount: 1000000n, // 1 USDC
+  amountTo: 980000n, // 0.98 USDT
+  applicationFee: 3000n,
+  protocolFee: 0n,
+  bridgeFee: 500n,
+};
 
 describe('toSwidgeResult', () => {
   // Inputs are invariant across these cases — build the result once and assert slices.
   // depositGas 0n: no gas fee entry (keeps the existing fee assertions unchanged).
-  const result = toSwidgeResult(
-    basePostQuote,
-    basePostSwap,
-    1,
-    SRC_ADDRESS,
-    FROM_DECIMALS,
-    TO_DECIMALS,
-    SOURCE_TX_HASH,
-    0n
-  );
+  const result = toSwidgeResult(basePostSwap, 1, SRC_ADDRESS, baseAmounts, SOURCE_TX_HASH, 0n);
 
   it('uses the on-chain source tx hash for result.hash and the source transaction', () => {
     expect(result.hash).toBe(SOURCE_TX_HASH);
@@ -184,12 +174,12 @@ describe('toSwidgeResult', () => {
     expect(result.id).toBe('swap-abc');
   });
 
-  it('converts decimal amount strings to base-unit bigints', () => {
+  it('maps the parsed amounts to fromTokenAmount / toTokenAmount', () => {
     expect(result.fromTokenAmount).toStrictEqual(1000000n);
     expect(result.toTokenAmount).toStrictEqual(980000n);
   });
 
-  it('converts decimal fee strings to base-unit bigints', () => {
+  it('maps the parsed fees to protocol / network entries', () => {
     expect(result.fees.find((f) => f.type === 'protocol')?.amount).toStrictEqual(3000n);
     expect(result.fees.find((f) => f.type === 'network')?.amount).toStrictEqual(500n);
   });
@@ -208,16 +198,7 @@ describe('toSwidgeResult', () => {
   });
 
   it('appends a native-token deposit gas fee when depositGas is non-zero', () => {
-    const withGas = toSwidgeResult(
-      basePostQuote,
-      basePostSwap,
-      1,
-      SRC_ADDRESS,
-      FROM_DECIMALS,
-      TO_DECIMALS,
-      SOURCE_TX_HASH,
-      21000n
-    );
+    const withGas = toSwidgeResult(basePostSwap, 1, SRC_ADDRESS, baseAmounts, SOURCE_TX_HASH, 21000n);
     const gasFee = withGas.fees.find(
       (f) => f.type === 'network' && f.token === '1:0x0000000000000000000000000000000000000000'
     );
