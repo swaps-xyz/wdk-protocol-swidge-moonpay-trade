@@ -19,6 +19,7 @@ export {
   FeeLimitExceededError,
   InvalidTokenIdError,
   MinAmountOutNotMetError,
+  MissingChainError,
   ProviderApiError,
   UnauthorizedDepositAmountError,
   UnknownStatusError,

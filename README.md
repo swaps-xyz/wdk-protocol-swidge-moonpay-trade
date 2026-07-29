@@ -129,7 +129,8 @@ const tokens = await protocol.getSupportedTokens({ fromChain: 1 });
 | `FeeLimitExceededError` | Fee guard (`maxProtocolFeeBps` / `maxNetworkFeeBps`) exceeded; `.feeType`, `.actualBps`, `.limitBps` available |
 | `ProviderApiError` | SwapsXYZ API returns a non-2xx response; `.endpoint`, `.status`, `.responseBody` available |
 | `UnknownStatusError` | `getSwidgeStatus()` receives an unrecognised status string; `.rawStatus` available |
-| `InvalidTokenIdError` | Token identifier is not in `"<chainId>:<address>"` format; `.tokenId` available |
+| `InvalidTokenIdError` | A `"<chainId>:<address>"` token identifier is malformed; `.tokenId` available |
+| `MissingChainError` | A plain-address token has no resolvable chain (no `fromChain`/`toChain`); `.token` available |
 
 ## Supported chains and tokens
 

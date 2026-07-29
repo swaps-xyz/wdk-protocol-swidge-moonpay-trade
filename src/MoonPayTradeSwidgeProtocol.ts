@@ -148,17 +148,30 @@ export interface MoonPayTradeConfig {
 /**
  * WDK Swidge protocol implementation for MoonPay Trade (SwapsXYZ API).
  *
- * Token identifiers use the format `"<chainId>:<tokenAddress>"`,
- * e.g. `"1:0xdAC17F958D2ee523a2206206994597C13D831ec7"` for USDT on Ethereum.
+ * Tokens are given as a plain contract address, with the chain supplied via `fromChain` (source)
+ * and `toChain` (destination, defaults to the source chain). The `"<chainId>:<tokenAddress>"`
+ * identifier form (e.g. `"1:0xdAC17F958D2ee523a2206206994597C13D831ec7"`) is also accepted as an
+ * opt-in shorthand whose embedded chain takes precedence.
  *
  * @example
  * ```js
  * import MoonPayTradeSwidgeProtocol from '@moonpay/wdk-protocol-swidge-moonpay-trade';
  *
  * const protocol = new MoonPayTradeSwidgeProtocol(account, { apiKey: process.env.SWAPS_XYZ_KEY });
- * const quote = await protocol.quoteSwidge({ fromToken: '1:0x...', toToken: '10:0x...', fromTokenAmount: 1000000n });
- * const result = await protocol.swidge({ fromToken: '1:0x...', toToken: '10:0x...', fromTokenAmount: 1000000n });
+ *
+ * // Plain address + chain (standard convention); toChain defaults to fromChain for a same-chain swap.
+ * const options = {
+ *   fromToken: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48', // USDC
+ *   toToken: '0x0000000000000000000000000000000000000000',   // native ETH
+ *   fromChain: 8453, // Base
+ *   fromTokenAmount: 10_000_000n,
+ * };
+ * const quote = await protocol.quoteSwidge(options);
+ * const result = await protocol.swidge(options);
  * const status = await protocol.getSwidgeStatus(result.id);
+ *
+ * // Or the opt-in "<chainId>:<address>" form:
+ * await protocol.quoteSwidge({ fromToken: '1:0x...', toToken: '10:0x...', fromTokenAmount: 1000000n });
  * ```
  */
 export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
@@ -478,7 +491,8 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
    * @param options - Source/destination tokens, amount, and optional routing hints.
    * @returns Quote including `fromTokenAmount`, `toTokenAmount`, `toTokenAmountMin`, and
    *   a non-empty `fees` array.
-   * @throws {InvalidTokenIdError} If `fromToken` or `toToken` is not in `"<chainId>:<address>"` format.
+   * @throws {InvalidTokenIdError} If a `"<chainId>:<address>"` token is malformed.
+   * @throws {MissingChainError} If a plain-address token has no resolvable chain (fromChain/toChain).
    * @throws {ProviderApiError} If the SwapsXYZ API request fails.
    */
   override async quoteSwidge(options: MoonPayTradeSwidgeOptions): Promise<SwidgeQuote> {
@@ -516,7 +530,8 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
    * @throws {AccountRequiredError} If no account or a read-only account was given at construction.
    * @throws {FeeLimitExceededError} If a fee guard is exceeded.
    * @throws {UnsupportedDepositError} If the deposit address requires a memo/tag we cannot send.
-   * @throws {InvalidTokenIdError} If `fromToken` or `toToken` is not in `"<chainId>:<address>"` format.
+   * @throws {InvalidTokenIdError} If a `"<chainId>:<address>"` token is malformed.
+   * @throws {MissingChainError} If a plain-address token has no resolvable chain (fromChain/toChain).
    * @throws {ProviderApiError} If a SwapsXYZ API request fails.
    */
   override async swidge(

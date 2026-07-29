@@ -43,7 +43,7 @@ import type {
   SwidgeSupportedToken,
 } from '@tetherto/wdk-wallet/protocols';
 
-import { InvalidTokenIdError, UnknownStatusError } from './errors.js';
+import { InvalidTokenIdError, MissingChainError, UnknownStatusError } from './errors.js';
 
 // Token identifier format used by this module: "<chainId>:<tokenAddress>"
 // e.g. "1:0xdAC17F958D2ee523a2206206994597C13D831ec7" for USDT on Ethereum mainnet
@@ -67,9 +67,10 @@ export function resolveToken(
   fallbackChain?: string | number
 ): { chainId: number; address: string } {
   if (token.includes(':')) return parseTokenId(token);
-  if (fallbackChain === undefined) throw new InvalidTokenIdError(token);
+  // Plain address: the chain comes from the caller-supplied hint (fromChain / toChain / source).
+  if (fallbackChain === undefined) throw new MissingChainError(token);
   const chainId = Number(fallbackChain);
-  if (!Number.isInteger(chainId) || chainId <= 0) throw new InvalidTokenIdError(token);
+  if (!Number.isInteger(chainId) || chainId <= 0) throw new MissingChainError(token);
   return { chainId, address: token };
 }
 

@@ -86,11 +86,28 @@ export class UnknownStatusError extends Error {
   }
 }
 
-/** Thrown when a token identifier does not match the expected "<chainId>:<address>" format. */
+/**
+ * Thrown when a token given in the `"<chainId>:<address>"` identifier form is malformed (bad or
+ * missing chain id). Plain addresses do not use this form — see {@link MissingChainError}.
+ */
 export class InvalidTokenIdError extends Error {
   override readonly name = 'InvalidTokenIdError';
   constructor(public readonly tokenId: string) {
     super(`Invalid SwapsXYZ token identifier: "${tokenId}" (expected "<chainId>:<address>")`);
+  }
+}
+
+/**
+ * Thrown when a token is given as a plain contract address but no chain can be determined for it
+ * (no `fromChain`/`toChain` supplied, or an invalid one). Provide the chain, or use the opt-in
+ * `"<chainId>:<address>"` identifier form.
+ */
+export class MissingChainError extends Error {
+  override readonly name = 'MissingChainError';
+  constructor(public readonly token: string) {
+    super(
+      `No chain for token "${token}": pass fromChain/toChain, or use the "<chainId>:<address>" form`
+    );
   }
 }
 

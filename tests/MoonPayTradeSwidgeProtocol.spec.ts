@@ -4,6 +4,7 @@ import {
   FeeLimitExceededError,
   InvalidTokenIdError,
   MinAmountOutNotMetError,
+  MissingChainError,
   ProviderApiError,
   UnauthorizedDepositAmountError,
   UnknownStatusError,
@@ -282,11 +283,18 @@ describe('quoteSwidge', () => {
     expect((init as RequestInit).headers).toMatchObject({ 'x-api-key': 'test-key' });
   });
 
-  it('throws InvalidTokenIdError for malformed fromToken', async () => {
+  it('throws InvalidTokenIdError for a malformed "<chainId>:<address>" fromToken', async () => {
     const proto = new MoonPayTradeSwidgeProtocol(undefined, CONFIG);
     await expect(
-      proto.quoteSwidge({ fromToken: 'not-valid', toToken: TO_TOKEN, fromTokenAmount: 1n })
+      proto.quoteSwidge({ fromToken: 'bad:0xabc', toToken: TO_TOKEN, fromTokenAmount: 1n })
     ).rejects.toThrow(InvalidTokenIdError);
+  });
+
+  it('throws MissingChainError for a plain-address fromToken with no fromChain', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(undefined, CONFIG);
+    await expect(
+      proto.quoteSwidge({ fromToken: '0xUSDC', toToken: TO_TOKEN, fromTokenAmount: 1n })
+    ).rejects.toThrow(MissingChainError);
   });
 
   it('throws ProviderApiError on non-2xx response', async () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { InvalidTokenIdError, UnknownStatusError } from '../src/errors.js';
+import { InvalidTokenIdError, MissingChainError, UnknownStatusError } from '../src/errors.js';
 import {
   parseTokenId,
   resolveToken,
@@ -50,12 +50,12 @@ describe('resolveToken', () => {
     expect(resolveToken('0xUSDC', 8453)).toStrictEqual({ chainId: 8453, address: '0xUSDC' });
   });
 
-  it('throws InvalidTokenIdError for a plain address with no fallback chain', () => {
-    expect(() => resolveToken('0xUSDC')).toThrow(InvalidTokenIdError);
+  it('throws MissingChainError for a plain address with no fallback chain', () => {
+    expect(() => resolveToken('0xUSDC')).toThrow(MissingChainError);
   });
 
-  it('throws InvalidTokenIdError for a plain address with an invalid fallback chain', () => {
-    expect(() => resolveToken('0xUSDC', 0)).toThrow(InvalidTokenIdError);
+  it('throws MissingChainError for a plain address with an invalid fallback chain', () => {
+    expect(() => resolveToken('0xUSDC', 0)).toThrow(MissingChainError);
   });
 });
 
