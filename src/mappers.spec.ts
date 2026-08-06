@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { InvalidTokenIdError, UnknownStatusError } from './errors.js';
 import {
+  formatBaseUnitsToDecimal,
+  parseDecimalFeeToBaseUnits,
   parseTokenId,
   toSwidgeQuote,
   toSwidgeResult,
@@ -8,6 +10,79 @@ import {
   toSwidgeSupportedChain,
   toSwidgeSupportedToken,
 } from './mappers.js';
+
+// ─── decimal ↔ base-unit conversions ─────────────────────────────────────────
+
+describe('formatBaseUnitsToDecimal', () => {
+  it('formats with fractional part', () => {
+    expect(formatBaseUnitsToDecimal(1500000n, 6)).toBe('1.5');
+  });
+
+  it('formats amounts smaller than one unit', () => {
+    expect(formatBaseUnitsToDecimal(3000n, 6)).toBe('0.003');
+  });
+
+  it('formats whole amounts without a trailing dot', () => {
+    expect(formatBaseUnitsToDecimal(1000000n, 6)).toBe('1');
+  });
+
+  it('formats zero', () => {
+    expect(formatBaseUnitsToDecimal(0n, 6)).toBe('0');
+  });
+
+  it('handles zero decimals', () => {
+    expect(formatBaseUnitsToDecimal(42n, 0)).toBe('42');
+  });
+
+  it('accepts string input', () => {
+    expect(formatBaseUnitsToDecimal('1000000000000000000', 18)).toBe('1');
+  });
+
+  it('formats negative values', () => {
+    expect(formatBaseUnitsToDecimal(-1500000n, 6)).toBe('-1.5');
+  });
+});
+
+describe('parseDecimalFeeToBaseUnits', () => {
+  it('parses a fractional amount', () => {
+    expect(parseDecimalFeeToBaseUnits('0.003', 6)).toStrictEqual(3000n);
+  });
+
+  it('parses zero', () => {
+    expect(parseDecimalFeeToBaseUnits('0', 6)).toStrictEqual(0n);
+  });
+
+  it('parses whole amounts', () => {
+    expect(parseDecimalFeeToBaseUnits('1', 6)).toStrictEqual(1000000n);
+  });
+
+  it('parses amounts without a leading zero', () => {
+    expect(parseDecimalFeeToBaseUnits('.5', 6)).toStrictEqual(500000n);
+  });
+
+  it('round-trips with formatBaseUnitsToDecimal', () => {
+    expect(parseDecimalFeeToBaseUnits(formatBaseUnitsToDecimal(123456789n, 8), 8)).toStrictEqual(
+      123456789n
+    );
+  });
+
+  it('rounds half-up beyond the token precision', () => {
+    expect(parseDecimalFeeToBaseUnits('0.0000015', 6)).toStrictEqual(2n);
+    expect(parseDecimalFeeToBaseUnits('0.0000014', 6)).toStrictEqual(1n);
+  });
+
+  it('handles zero decimals', () => {
+    expect(parseDecimalFeeToBaseUnits('42', 0)).toStrictEqual(42n);
+  });
+
+  it('throws on malformed input', () => {
+    expect(() => parseDecimalFeeToBaseUnits('', 6)).toThrow();
+    expect(() => parseDecimalFeeToBaseUnits('abc', 6)).toThrow();
+    expect(() => parseDecimalFeeToBaseUnits('1.2.3', 6)).toThrow();
+    expect(() => parseDecimalFeeToBaseUnits('-1', 6)).toThrow();
+    expect(() => parseDecimalFeeToBaseUnits('1e5', 6)).toThrow();
+  });
+});
 
 // ─── parseTokenId ─────────────────────────────────────────────────────────────
 
@@ -106,10 +181,11 @@ describe('toSwidgeQuote', () => {
     expect(quote.expiry).toBe(1800000000);
   });
 
-  it('fee token uses chainId:address format', () => {
+  it('fee token is the plain contract address with chain carried separately', () => {
     const quote = toSwidgeQuote(baseQuoteResponse);
     const protocolFee = quote.fees.find((f) => f.type === 'protocol');
-    expect(protocolFee?.token).toBe('1:0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48');
+    expect(protocolFee?.token).toBe('0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48');
+    expect(protocolFee?.chain).toBe(1);
   });
 });
 

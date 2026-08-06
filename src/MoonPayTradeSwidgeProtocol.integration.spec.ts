@@ -16,13 +16,10 @@
  * Integration tests — exercise the full API against a real SwapsXYZ API instance.
  *
  * Prerequisites:
- *   1. Build the package:        pnpm build
- *   2. Start local SwapsXYZ API:      pnpm dev  (from monorepo root, runs on :4000)
- *   3. Set env vars — either export them in the shell or put them in
- *        packages/wdk-protocol-swidge-moonpay-trade/.env
- *        (this file loads .env itself; vitest does not auto-load it):
+ *   1. Set env vars — either export them in the shell or put them in .env at the
+ *      package root (this file loads .env itself; vitest does not auto-load it):
  *        SWAPS_XYZ_KEY=<your-key>
- *        SWAPS_XYZ_BASE_URL=http://localhost:4000   # or testnet URL
+ *        SWAPS_XYZ_BASE_URL=http://localhost:4000   # optional; defaults to production
  *        TEST_WALLET_ADDRESS=0x<address>          # any valid address; no funds needed
  *
  * Run:
@@ -77,9 +74,10 @@ const testAccount = {
   },
 };
 
+// baseUrl falls back to the protocol's production default when SWAPS_XYZ_BASE_URL is unset.
 const protocol = new MoonPayTradeSwidgeProtocol(testAccount as never, {
   apiKey: process.env.SWAPS_XYZ_KEY ?? '',
-  baseUrl: process.env.SWAPS_XYZ_BASE_URL ?? 'http://localhost:4000',
+  baseUrl: process.env.SWAPS_XYZ_BASE_URL,
 });
 
 // ─── Discovery ────────────────────────────────────────────────────────────────
@@ -167,7 +165,9 @@ describe.skipIf(!process.env.SWAPS_XYZ_KEY)('integration — quoteSwidge', { tim
     for (const fee of quote.fees) {
       expect(['protocol', 'network', 'affiliate', 'other']).toContain(fee.type);
       expect(typeof fee.amount).toBe('bigint');
-      expect(fee.token).toMatch(/^\d+:0x/);
+      // Fee token is the plain contract address; the chain is carried separately.
+      expect(fee.token).toMatch(/^0x/);
+      expect(fee.chain).toBeDefined();
     }
   });
 });
@@ -189,24 +189,28 @@ describe.skipIf(!process.env.SWAPS_XYZ_KEY)('integration — swidge + getSwidgeS
     expect(typeof result.fromTokenAmount).toBe('bigint');
     expect(typeof result.toTokenAmount).toBe('bigint');
 
-    // The statusCheckQueue processes the registration asynchronously — retry on 404
-    // until the TxsV2 record exists (usually a few seconds after postSwap returns).
+    // getStatus tracks on-chain transactions. A deposit-flow swap has no on-chain
+    // transaction until funds are sent to the deposit address, so against production
+    // the status stays 404 until a real deposit lands. Retry briefly (dev environments
+    // index faster), then accept a persistent 404 as the expected pre-deposit state.
     let statusResult: Awaited<ReturnType<typeof protocol.getSwidgeStatus>> | undefined;
+    let notFound = false;
     for (let attempt = 1; attempt <= 5; attempt++) {
       try {
         statusResult = await protocol.getSwidgeStatus(result.id);
         break;
       } catch (err: unknown) {
         const isNotFound = err instanceof Error && err.message.includes('404');
-        if (isNotFound && attempt < 5) {
-          await new Promise((r) => setTimeout(r, 3000));
-        } else {
-          throw err;
-        }
+        if (!isNotFound) throw err;
+        notFound = true;
+        if (attempt < 5) await new Promise((r) => setTimeout(r, 3000));
       }
     }
 
-    expect(statusResult?.status).toBeDefined();
-    expect(VALID_SWIDGE_STATUSES.has(statusResult?.status ?? '')).toBe(true);
+    if (statusResult) {
+      expect(VALID_SWIDGE_STATUSES.has(statusResult.status)).toBe(true);
+    } else {
+      expect(notFound).toBe(true); // swap created; status pending an on-chain deposit
+    }
   }, 60_000);
 });

@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-08-06
+
+### Fixed
+- `package.json` `main`/`exports` pointed to `./dist/index.mjs`, but the build emits `./dist/index.js` — importing the published package failed with `ERR_MODULE_NOT_FOUND`
+- Removed the `viem` dependency, which transitively imported `@noble/hashes` → `node:crypto` and broke the module under the Bare runtime; `formatUnits`/`parseUnits` are now implemented in-house with pure bigint math (the module now runs on Bare with zero Node-specific imports)
+
+### Changed
+- Fee objects (`SwidgeQuote.fees` / `SwidgeResult.fees`) now report `token` as the plain contract address; the chain is already carried by the separate `chain` field (previously `token` duplicated it as `"<chainId>:<address>"`)
+
+### Added
+- `npm run test:bare` — Bare runtime smoke test (`examples/bare-smoke.mjs`): module load, construction, validation, and optional live API checks when `SWAPS_XYZ_KEY` is set; the script runs under Node as well
+- `examples/e2e.mjs` now prints a clear "run `npm run build` first" error when `dist/` is missing instead of a raw `ERR_MODULE_NOT_FOUND`
+
 ## [0.1.2] - 2026-07-14
 
 ### Changed

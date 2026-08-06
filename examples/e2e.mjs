@@ -15,7 +15,14 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import MoonPayTradeSwidgeProtocol from '../dist/index.js';
+
+// Import the built module, with a clear error if the build step was skipped.
+const distUrl = new URL('../dist/index.js', import.meta.url);
+if (!existsSync(fileURLToPath(distUrl))) {
+  console.error('dist/index.js not found — run `npm run build` first, then re-run this example.');
+  process.exit(1);
+}
+const { default: MoonPayTradeSwidgeProtocol } = await import(distUrl.href);
 
 // Load .env from the package root if present
 const envPath = join(dirname(fileURLToPath(import.meta.url)), '..', '.env');
@@ -103,4 +110,6 @@ for (let i = 1; i <= 5; i++) {
     }
   }
 }
-console.log(`  status: ${statusResult?.status ?? 'unavailable after 5 retries'}`);
+console.log(
+  `  status: ${statusResult?.status ?? 'not yet available — deposit-flow swaps have no status until funds are sent to the deposit address'}`
+);
