@@ -509,7 +509,7 @@ describe('swidge', () => {
     expect(gasFee).toMatchObject({
       type: 'network',
       amount: 100n,
-      token: '1:0x0000000000000000000000000000000000000000',
+      token: '0x0000000000000000000000000000000000000000',
       included: false,
     });
   });

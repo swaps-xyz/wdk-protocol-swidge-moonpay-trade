@@ -118,6 +118,10 @@ const tokens = await protocol.getSupportedTokens({ fromChain: 1 });
 | `applicationFee` + `protocolFee` | `protocol` | MoonPay spread + underlying protocol fee (both summed) |
 | `bridgeFee` | `network` | Gas / bridge infrastructure cost |
 
+Each `SwidgeFee.token` is the plain contract address (the chain is carried separately by
+`SwidgeFee.chain`); the deposit-submission gas fee (see below) is denominated in the source
+chain's native token.
+
 ## Error types
 
 | Class | Thrown when |

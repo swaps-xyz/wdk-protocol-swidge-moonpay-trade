@@ -12,28 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { formatUnits, parseUnits } from 'viem';
-
-/**
- * Convert a base-unit bigint to a human-readable decimal string.
- * e.g. 1500000n with 6 decimals → "1.5"
- */
-export function formatBaseUnitsToDecimal(baseUnits: bigint | string, decimals: number): string {
-  const value = typeof baseUnits === 'string' ? BigInt(baseUnits) : baseUnits;
-  return formatUnits(value, decimals);
-}
-
-/**
- * Convert a decimal fee string to base-unit bigint, accepting zero.
- * e.g. "0.003" with 6 decimals → 3000n, "0" → 0n
- */
-export function parseDecimalFeeToBaseUnits(decimalAmount: string, decimals: number): bigint {
-  const trimmed = decimalAmount.trim();
-  if (!trimmed || !/^[0-9.]+$/.test(trimmed)) {
-    throw new Error(`Invalid decimal amount: "${decimalAmount}"`);
-  }
-  return parseUnits(trimmed, decimals);
-}
 import type {
   SwidgeFee,
   SwidgeQuote,
@@ -44,6 +22,43 @@ import type {
 } from '@tetherto/wdk-wallet/protocols';
 
 import { InvalidTokenIdError, MissingChainError, UnknownStatusError } from './errors.js';
+
+// ─── decimal ↔ base-unit conversions ──────────────────────────────────────────
+
+// Implemented in-house (pure bigint math) instead of via viem: viem transitively imports
+// @noble/hashes → node:crypto, which does not resolve under the Bare runtime.
+
+/**
+ * Convert a base-unit bigint to a human-readable decimal string.
+ * e.g. 1500000n with 6 decimals → "1.5"
+ */
+export function formatBaseUnitsToDecimal(baseUnits: bigint | string, decimals: number): string {
+  let value = typeof baseUnits === 'string' ? BigInt(baseUnits) : baseUnits;
+  const negative = value < 0n;
+  if (negative) value = -value;
+  const digits = value.toString().padStart(decimals + 1, '0');
+  const integer = digits.slice(0, digits.length - decimals);
+  const fraction = decimals > 0 ? digits.slice(digits.length - decimals).replace(/0+$/, '') : '';
+  return `${negative ? '-' : ''}${integer}${fraction ? `.${fraction}` : ''}`;
+}
+
+/**
+ * Convert a non-negative decimal string to base-unit bigint, accepting zero.
+ * Digits beyond the token's precision are rounded half-up.
+ * e.g. "0.003" with 6 decimals → 3000n, "0" → 0n
+ */
+export function parseDecimalFeeToBaseUnits(decimalAmount: string, decimals: number): bigint {
+  const trimmed = decimalAmount.trim();
+  if (!/^(\d+(\.\d*)?|\.\d+)$/.test(trimmed)) {
+    throw new Error(`Invalid decimal amount: "${decimalAmount}"`);
+  }
+  const [integer = '', fraction = ''] = trimmed.split('.');
+  const kept = fraction.slice(0, decimals).padEnd(decimals, '0');
+  let result = BigInt(integer || '0') * 10n ** BigInt(decimals) + BigInt(kept || '0');
+  const dropped = fraction.slice(decimals);
+  if (dropped >= '5') result += 1n;
+  return result;
+}
 
 // Token identifier format used by this module: "<chainId>:<tokenAddress>"
 // e.g. "1:0xdAC17F958D2ee523a2206206994597C13D831ec7" for USDT on Ethereum mainnet
@@ -196,10 +211,12 @@ function paymentAmountToBigInt(amount: string): bigint {
 }
 
 function paymentToFeeFromQuote(payment: SerializedPayment, type: SwidgeFee['type']): SwidgeFee {
+  // Fee token is the plain contract address — chain is carried by the `chain` field, so the
+  // "<chainId>:<address>" identifier format would be redundant here.
   return {
     type,
     amount: paymentAmountToBigInt(payment.amount),
-    token: `${payment.chainId}:${payment.address}`,
+    token: payment.address,
     chain: payment.chainId,
   };
 }
@@ -242,7 +259,7 @@ export function nativeGasFee(srcChainId: number, gas: bigint): SwidgeFee | null 
   return {
     type: 'network',
     amount: gas,
-    token: `${srcChainId}:${NATIVE_TOKEN_ADDRESS}`,
+    token: NATIVE_TOKEN_ADDRESS,
     chain: srcChainId,
     included: false,
     description: 'deposit submission gas',
@@ -283,13 +300,18 @@ export function toSwidgeResult(
   sourceTxHash: string,
   depositGas: bigint
 ): SwidgeResult {
-  const fromToken = `${srcChainId}:${srcTokenAddress}`;
+  // Fee token is the plain contract address; the chain is carried by the `chain` field.
   const fees: SwidgeFee[] = [
-    { type: 'protocol', amount: amounts.applicationFee, token: fromToken, chain: srcChainId },
-    { type: 'network', amount: amounts.bridgeFee, token: fromToken, chain: srcChainId },
+    { type: 'protocol', amount: amounts.applicationFee, token: srcTokenAddress, chain: srcChainId },
+    { type: 'network', amount: amounts.bridgeFee, token: srcTokenAddress, chain: srcChainId },
   ];
   if (amounts.protocolFee > 0n) {
-    fees.push({ type: 'other', amount: amounts.protocolFee, token: fromToken, chain: srcChainId });
+    fees.push({
+      type: 'other',
+      amount: amounts.protocolFee,
+      token: srcTokenAddress,
+      chain: srcChainId,
+    });
   }
   // The deposit-submission gas is not covered by the provider's bridgeFee; surface it.
   const gasFee = nativeGasFee(srcChainId, depositGas);

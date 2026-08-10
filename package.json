@@ -38,13 +38,13 @@
     "dev": "tsup --watch",
     "check-types": "tsc --noEmit",
     "test": "vitest run",
+    "test:bare": "bare examples/bare-smoke.mjs",
     "test:coverage": "vitest run --coverage",
     "test:watch": "vitest"
   },
   "dependencies": {
     "@tetherto/wdk-wallet": "1.0.0-beta.15",
-    "bare-node-runtime": "^1.5.0",
-    "viem": "2.54.6"
+    "bare-node-runtime": "^1.5.0"
   },
   "peerDependencies": {
     "@tetherto/wdk-wallet-btc": ">=1.0.0-beta.5",
@@ -93,6 +93,7 @@
     "@tetherto/wdk-wallet-tron-gasfree": "^1.0.0-beta.8",
     "@types/node": "24.13.3",
     "@vitest/coverage-v8": "4.1.10",
+    "bare": "1.31.0",
     "tsup": "8.5.1",
     "typescript": "5.9.3",
     "vitest": "4.1.10"

@@ -130,10 +130,11 @@ describe('toSwidgeQuote', () => {
     expect(quote.expiry).toBe(1800000000);
   });
 
-  it('fee token uses chainId:address format', () => {
+  it('fee token is the plain contract address (chain carried by the chain field)', () => {
     const quote = toSwidgeQuote(baseQuoteResponse);
     const protocolFee = quote.fees.find((f) => f.type === 'protocol');
-    expect(protocolFee?.token).toBe('1:0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48');
+    expect(protocolFee?.token).toBe('0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48');
+    expect(protocolFee?.chain).toBe(1);
   });
 });
 
@@ -200,14 +201,14 @@ describe('toSwidgeResult', () => {
   it('appends a native-token deposit gas fee when depositGas is non-zero', () => {
     const withGas = toSwidgeResult(basePostSwap, 1, SRC_ADDRESS, baseAmounts, SOURCE_TX_HASH, 21000n);
     const gasFee = withGas.fees.find(
-      (f) => f.type === 'network' && f.token === '1:0x0000000000000000000000000000000000000000'
+      (f) => f.type === 'network' && f.token === '0x0000000000000000000000000000000000000000'
     );
     expect(gasFee).toMatchObject({ amount: 21000n, chain: 1, included: false });
   });
 
   it('omits the gas fee when depositGas is zero', () => {
     expect(
-      result.fees.some((f) => f.token === '1:0x0000000000000000000000000000000000000000')
+      result.fees.some((f) => f.token === '0x0000000000000000000000000000000000000000')
     ).toBe(false);
   });
 });
