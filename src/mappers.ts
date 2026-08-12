@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import BigNumber from 'bignumber.js';
 import type {
   SwidgeFee,
   SwidgeQuote,
@@ -25,21 +26,17 @@ import { InvalidTokenIdError, MissingChainError, UnknownStatusError } from './er
 
 // ─── decimal ↔ base-unit conversions ──────────────────────────────────────────
 
-// Implemented in-house (pure bigint math) instead of via viem: viem transitively imports
-// @noble/hashes → node:crypto, which does not resolve under the Bare runtime.
+// bignumber.js (not viem) does the arithmetic: it is dependency-free pure JS, so it carries
+// no node:crypto import (unlike viem, which transitively pulls one in via @noble/hashes and
+// does not resolve under the Bare runtime).
 
 /**
  * Convert a base-unit bigint to a human-readable decimal string.
  * e.g. 1500000n with 6 decimals → "1.5"
  */
 export function formatBaseUnitsToDecimal(baseUnits: bigint | string, decimals: number): string {
-  let value = typeof baseUnits === 'string' ? BigInt(baseUnits) : baseUnits;
-  const negative = value < 0n;
-  if (negative) value = -value;
-  const digits = value.toString().padStart(decimals + 1, '0');
-  const integer = digits.slice(0, digits.length - decimals);
-  const fraction = decimals > 0 ? digits.slice(digits.length - decimals).replace(/0+$/, '') : '';
-  return `${negative ? '-' : ''}${integer}${fraction ? `.${fraction}` : ''}`;
+  const value = typeof baseUnits === 'string' ? baseUnits : baseUnits.toString();
+  return new BigNumber(value).shiftedBy(-decimals).toFixed();
 }
 
 /**
@@ -49,15 +46,14 @@ export function formatBaseUnitsToDecimal(baseUnits: bigint | string, decimals: n
  */
 export function parseDecimalFeeToBaseUnits(decimalAmount: string, decimals: number): bigint {
   const trimmed = decimalAmount.trim();
+  // Explicit format check (rather than trusting BigNumber's more permissive parser, which also
+  // accepts scientific notation and signs) since this parses a decimal string from the API.
   if (!/^(\d+(\.\d*)?|\.\d+)$/.test(trimmed)) {
     throw new Error(`Invalid decimal amount: "${decimalAmount}"`);
   }
-  const [integer = '', fraction = ''] = trimmed.split('.');
-  const kept = fraction.slice(0, decimals).padEnd(decimals, '0');
-  let result = BigInt(integer || '0') * 10n ** BigInt(decimals) + BigInt(kept || '0');
-  const dropped = fraction.slice(decimals);
-  if (dropped >= '5') result += 1n;
-  return result;
+  return BigInt(
+    new BigNumber(trimmed).shiftedBy(decimals).integerValue(BigNumber.ROUND_HALF_UP).toFixed()
+  );
 }
 
 // Token identifier format used by this module: "<chainId>:<tokenAddress>"

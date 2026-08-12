@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { InvalidTokenIdError, MissingChainError, UnknownStatusError } from '../src/errors.js';
 import {
+  formatBaseUnitsToDecimal,
+  parseDecimalFeeToBaseUnits,
   parseTokenId,
   resolveToken,
   toSwidgeQuote,
@@ -9,6 +11,99 @@ import {
   toSwidgeSupportedChain,
   toSwidgeSupportedToken,
 } from '../src/mappers.js';
+
+// ─── formatBaseUnitsToDecimal ─────────────────────────────────────────────────
+
+describe('formatBaseUnitsToDecimal', () => {
+  it('formats a bigint with trailing fraction zeros stripped', () => {
+    expect(formatBaseUnitsToDecimal(1500000n, 6)).toBe('1.5');
+  });
+
+  it('accepts a string base-units input', () => {
+    expect(formatBaseUnitsToDecimal('1500000', 6)).toBe('1.5');
+  });
+
+  it('formats zero', () => {
+    expect(formatBaseUnitsToDecimal(0n, 6)).toBe('0');
+  });
+
+  it('formats a whole number with no fraction', () => {
+    expect(formatBaseUnitsToDecimal(2000000n, 6)).toBe('2');
+  });
+
+  it('formats with zero decimals (no fractional part possible)', () => {
+    expect(formatBaseUnitsToDecimal(42n, 0)).toBe('42');
+  });
+
+  it('pads a value smaller than the decimal scale with leading zeros', () => {
+    expect(formatBaseUnitsToDecimal(3n, 6)).toBe('0.000003');
+  });
+
+  it('formats a negative amount', () => {
+    expect(formatBaseUnitsToDecimal(-1500000n, 6)).toBe('-1.5');
+  });
+
+  it('round-trips a large 18-decimal amount exactly', () => {
+    const wei = 123456789012345678n;
+    expect(formatBaseUnitsToDecimal(wei, 18)).toBe('0.123456789012345678');
+  });
+});
+
+// ─── parseDecimalFeeToBaseUnits ───────────────────────────────────────────────
+
+describe('parseDecimalFeeToBaseUnits', () => {
+  it('parses a simple decimal', () => {
+    expect(parseDecimalFeeToBaseUnits('0.003', 6)).toBe(3000n);
+  });
+
+  it('parses zero', () => {
+    expect(parseDecimalFeeToBaseUnits('0', 6)).toBe(0n);
+  });
+
+  it('parses a whole number with no decimal point', () => {
+    expect(parseDecimalFeeToBaseUnits('5', 6)).toBe(5000000n);
+  });
+
+  it('parses a leading-dot decimal', () => {
+    expect(parseDecimalFeeToBaseUnits('.5', 6)).toBe(500000n);
+  });
+
+  it('rounds half-up at exactly .5 past the token precision', () => {
+    expect(parseDecimalFeeToBaseUnits('0.0000005', 6)).toBe(1n);
+  });
+
+  it('rounds down below .5 past the token precision', () => {
+    expect(parseDecimalFeeToBaseUnits('0.0000004', 6)).toBe(0n);
+  });
+
+  it('rounds up above .5 past the token precision', () => {
+    expect(parseDecimalFeeToBaseUnits('0.00000051', 6)).toBe(1n);
+  });
+
+  it('round-trips a large 18-decimal amount exactly', () => {
+    expect(parseDecimalFeeToBaseUnits('0.123456789012345678', 18)).toBe(123456789012345678n);
+  });
+
+  it('throws for scientific notation', () => {
+    expect(() => parseDecimalFeeToBaseUnits('1e21', 6)).toThrow('Invalid decimal amount');
+  });
+
+  it('throws for a negative amount', () => {
+    expect(() => parseDecimalFeeToBaseUnits('-1', 6)).toThrow('Invalid decimal amount');
+  });
+
+  it('throws for a non-numeric string', () => {
+    expect(() => parseDecimalFeeToBaseUnits('abc', 6)).toThrow('Invalid decimal amount');
+  });
+
+  it('throws for an empty string', () => {
+    expect(() => parseDecimalFeeToBaseUnits('', 6)).toThrow('Invalid decimal amount');
+  });
+
+  it('throws for multiple decimal points', () => {
+    expect(() => parseDecimalFeeToBaseUnits('1.2.3', 6)).toThrow('Invalid decimal amount');
+  });
+});
 
 // ─── parseTokenId ─────────────────────────────────────────────────────────────
 
