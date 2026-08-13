@@ -3,30 +3,47 @@ import {
   AccountRequiredError,
   FeeLimitExceededError,
   InvalidTokenIdError,
+  MinAmountOutNotMetError,
+  MissingChainError,
   ProviderApiError,
+  UnauthorizedDepositAmountError,
   UnknownStatusError,
-} from './errors.js';
-import MoonPayTradeSwidgeProtocol from './MoonPayTradeSwidgeProtocol.js';
+  UnsupportedDepositError,
+} from '../src/errors.js';
+import MoonPayTradeSwidgeProtocol from '../src/MoonPayTradeSwidgeProtocol.js';
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 const FROM_TOKEN = '1:0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48'; // USDC on ETH
+const FROM_TOKEN_ADDRESS = FROM_TOKEN.slice(FROM_TOKEN.indexOf(':') + 1); // bare address for transfer assertions
 const TO_TOKEN = '10:0xdAC17F958D2ee523a2206206994597C13D831ec7'; // USDT on Optimism
 const FROM_NATIVE = '1:0x0000000000000000000000000000000000000000'; // ETH
 
 const CONFIG = { apiKey: 'test-key' };
 
-/** Minimal mock for IWalletAccount (full signing account). */
-const mockFullAccount = {
-  getAddress: vi.fn().mockResolvedValue('0xSender'),
-  sendTransaction: vi.fn(),
-};
+// accountKind() discriminates by constructor name, so mock accounts must be instances of
+// classes named exactly like the concrete WDK wallet accounts. A shared base supplies the
+// vi.fn primitives; the named subclasses only set the class name (i.e. the kind).
+class MockWritableAccount {
+  getAddress = vi.fn().mockResolvedValue('0xSender');
+  transfer = vi.fn().mockResolvedValue({ hash: '0xSourceTxHash', fee: 100n });
+  sendTransaction = vi.fn().mockResolvedValue({ hash: '0xNativeTxHash', fee: 100n });
+  quoteTransfer = vi.fn().mockResolvedValue({ fee: 50n });
+  quoteSendTransaction = vi.fn().mockResolvedValue({ fee: 50n });
+}
+class WalletAccountEvm extends MockWritableAccount {}
+class WalletAccountEvmErc4337 extends MockWritableAccount {}
+class WalletAccountTronGasfree extends MockWritableAccount {}
+class WalletAccountTon extends MockWritableAccount {}
+class WalletAccountReadOnlyEvm {
+  getAddress = vi.fn().mockResolvedValue('0xReader');
+}
 
-/** Minimal mock for IWalletAccountReadOnly. */
-const mockReadOnlyAccount = {
-  getAddress: vi.fn().mockResolvedValue('0xReader'),
-  // no sendTransaction
-};
+/** Full signing account (EVM) used by the shared swidge tests. */
+const mockFullAccount = new WalletAccountEvm();
+
+/** Read-only account — not a writable concrete kind, so swidge must reject it. */
+const mockReadOnlyAccount = new WalletAccountReadOnlyEvm();
 
 function makePayment(amount: string, address: string, chainId: number) {
   return { amount, address, chainId, symbol: 'T' };
@@ -88,6 +105,11 @@ const mockPostSwapResponse = {
   applicationFee: '0.003',
   bridgeFee: '0.0005',
   expiryUnix: 1800000000,
+};
+
+const mockPostSwapResponseWithMemo = {
+  ...mockPostSwapResponse,
+  depositAddressMemo: '123456',
 };
 
 const mockStatusResponse = { status: 'pending', srcTxHash: '0xabc', srcChainId: 1 };
@@ -180,11 +202,8 @@ beforeEach(() => {
   );
 });
 
-afterEach(async () => {
-  MoonPayTradeSwidgeProtocol.clearCache();
-});
-
 afterEach(() => {
+  // Caches are per-instance now; each test builds a fresh protocol, so there is nothing global to clear.
   vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
@@ -203,6 +222,20 @@ describe('quoteSwidge', () => {
     expect(quote.toTokenAmount).toStrictEqual(980000n);
     expect(quote.toTokenAmountMin).toStrictEqual(975000n);
     expect(quote.fees.length).toBeGreaterThan(0);
+    // No account bound → no deposit gas estimate.
+    expect(quote.fees.some((f) => f.description === 'deposit submission gas')).toBe(false);
+  });
+
+  it('estimates and includes the deposit gas fee when an account is bound', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(mockFullAccount as never, CONFIG);
+    const quote = await proto.quoteSwidge({
+      fromToken: FROM_TOKEN,
+      toToken: TO_TOKEN,
+      fromTokenAmount: 1000000n,
+    });
+    const gasFee = quote.fees.find((f) => f.description === 'deposit submission gas');
+    expect(gasFee).toMatchObject({ type: 'network', amount: 50n, included: false });
+    expect(mockFullAccount.quoteTransfer).toHaveBeenCalled();
   });
 
   it.each([
@@ -215,6 +248,34 @@ describe('quoteSwidge', () => {
     ).resolves.toBeDefined();
   });
 
+  it('accepts plain addresses with fromChain/toChain (standard convention)', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(undefined, CONFIG);
+    await proto.quoteSwidge({
+      fromToken: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48',
+      toToken: '0xdAC17F958D2ee523a2206206994597C13D831ec7',
+      fromChain: 1,
+      toChain: 10,
+      fromTokenAmount: 1000000n,
+    });
+    const url = new URL((fetch as ReturnType<typeof vi.fn>).mock.calls[0][0]);
+    expect(url.searchParams.get('srcChainId')).toBe('1');
+    expect(url.searchParams.get('dstChainId')).toBe('10');
+    expect(url.searchParams.get('srcToken')).toBe('0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48');
+  });
+
+  it('defaults toChain to the source chain for a plain-address same-chain swap', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(undefined, CONFIG);
+    await proto.quoteSwidge({
+      fromToken: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48',
+      toToken: '0x0000000000000000000000000000000000000000',
+      fromChain: 8453,
+      fromTokenAmount: 1000000n,
+    });
+    const url = new URL((fetch as ReturnType<typeof vi.fn>).mock.calls[0][0]);
+    expect(url.searchParams.get('srcChainId')).toBe('8453');
+    expect(url.searchParams.get('dstChainId')).toBe('8453');
+  });
+
   it('passes x-api-key header', async () => {
     const proto = new MoonPayTradeSwidgeProtocol(undefined, CONFIG);
     await proto.quoteSwidge({ fromToken: FROM_TOKEN, toToken: TO_TOKEN, fromTokenAmount: 1n });
@@ -222,11 +283,18 @@ describe('quoteSwidge', () => {
     expect((init as RequestInit).headers).toMatchObject({ 'x-api-key': 'test-key' });
   });
 
-  it('throws InvalidTokenIdError for malformed fromToken', async () => {
+  it('throws InvalidTokenIdError for a malformed "<chainId>:<address>" fromToken', async () => {
     const proto = new MoonPayTradeSwidgeProtocol(undefined, CONFIG);
     await expect(
-      proto.quoteSwidge({ fromToken: 'not-valid', toToken: TO_TOKEN, fromTokenAmount: 1n })
+      proto.quoteSwidge({ fromToken: 'bad:0xabc', toToken: TO_TOKEN, fromTokenAmount: 1n })
     ).rejects.toThrow(InvalidTokenIdError);
+  });
+
+  it('throws MissingChainError for a plain-address fromToken with no fromChain', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(undefined, CONFIG);
+    await expect(
+      proto.quoteSwidge({ fromToken: '0xUSDC', toToken: TO_TOKEN, fromTokenAmount: 1n })
+    ).rejects.toThrow(MissingChainError);
   });
 
   it('throws ProviderApiError on non-2xx response', async () => {
@@ -304,6 +372,172 @@ describe('swidge', () => {
       fromTokenAmount: 1000000n,
     });
     expect(result.transactions?.some((t) => t.type === 'source')).toBe(true);
+  });
+
+  it('broadcasts an ERC-20 source deposit via account.transfer (not sendTransaction)', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(mockFullAccount as never, CONFIG);
+    await proto.swidge({ fromToken: FROM_TOKEN, toToken: TO_TOKEN, fromTokenAmount: 1000000n });
+    expect(mockFullAccount.transfer).toHaveBeenCalledTimes(1);
+    expect(mockFullAccount.transfer).toHaveBeenCalledWith({
+      token: FROM_TOKEN_ADDRESS,
+      recipient: '0xDepositAddress',
+      amount: 1000000n, // "1.0" × 10^6
+    });
+    expect(mockFullAccount.sendTransaction).not.toHaveBeenCalled();
+  });
+
+  it('returns the on-chain source tx hash as result.hash and the source transaction hash', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(mockFullAccount as never, CONFIG);
+    const result = await proto.swidge({
+      fromToken: FROM_TOKEN,
+      toToken: TO_TOKEN,
+      fromTokenAmount: 1000000n,
+    });
+    expect(result.hash).toBe('0xSourceTxHash');
+    expect(result.transactions?.find((t) => t.type === 'source')?.hash).toBe('0xSourceTxHash');
+    expect(result.id).toBe('swap-xyz'); // provider tracking id, distinct from the tx hash
+  });
+
+  it('broadcasts a native source deposit via sendTransaction (not transfer)', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(mockFullAccount as never, CONFIG);
+    const result = await proto.swidge({
+      fromToken: FROM_NATIVE,
+      toToken: TO_TOKEN,
+      fromTokenAmount: 1000000000000000000n,
+    });
+    expect(mockFullAccount.sendTransaction).toHaveBeenCalledTimes(1);
+    expect(mockFullAccount.sendTransaction).toHaveBeenCalledWith({
+      to: '0xDepositAddress',
+      value: 1000000000000000000n,
+    });
+    expect(mockFullAccount.transfer).not.toHaveBeenCalled();
+    expect(result.hash).toBe('0xNativeTxHash');
+  });
+
+  it('submits a native ERC-4337 deposit via sendTransaction with a single tx', async () => {
+    const account = new WalletAccountEvmErc4337();
+    const proto = new MoonPayTradeSwidgeProtocol(account as never, CONFIG);
+    await proto.swidge({
+      fromToken: FROM_NATIVE,
+      toToken: TO_TOKEN,
+      fromTokenAmount: 1000000000000000000n,
+    });
+    // ERC-4337 accepts a single tx (wrapped in a one-call user operation); no array needed.
+    expect(account.sendTransaction).toHaveBeenCalledWith({
+      to: '0xDepositAddress',
+      value: 1000000000000000000n,
+    });
+  });
+
+  it('attaches the deposit memo to a native TON deposit via sendTransaction body', async () => {
+    vi.stubGlobal(
+      'fetch',
+      mockFetch({
+        '/api/getTokenList:chain': mockTokenListResponse,
+        '/api/postQuote': mockPostQuoteResponse,
+        '/api/postSwap': mockPostSwapResponseWithMemo,
+      })
+    );
+    const account = new WalletAccountTon();
+    const proto = new MoonPayTradeSwidgeProtocol(account as never, CONFIG);
+    await proto.swidge({
+      fromToken: FROM_NATIVE,
+      toToken: TO_TOKEN,
+      fromTokenAmount: 1000000000000000000n,
+    });
+    expect(account.sendTransaction).toHaveBeenCalledWith({
+      to: '0xDepositAddress',
+      value: 1000000000000000000n,
+      body: '123456',
+    });
+  });
+
+  it('submits a gasless (Tron Gasfree) token deposit via transfer — gasless applied by the account', async () => {
+    const account = new WalletAccountTronGasfree();
+    const proto = new MoonPayTradeSwidgeProtocol(account as never, CONFIG);
+    await proto.swidge({ fromToken: FROM_TOKEN, toToken: TO_TOKEN, fromTokenAmount: 1000000n });
+    expect(account.transfer).toHaveBeenCalledWith({
+      token: FROM_TOKEN_ADDRESS,
+      recipient: '0xDepositAddress',
+      amount: 1000000n,
+    });
+    expect(account.sendTransaction).not.toHaveBeenCalled();
+  });
+
+  it('throws UnsupportedDepositError and does not transfer when a deposit memo is required', async () => {
+    vi.stubGlobal(
+      'fetch',
+      mockFetch({
+        '/api/getTokenList:chain': mockTokenListResponse,
+        '/api/postQuote': mockPostQuoteResponse,
+        '/api/postSwap': mockPostSwapResponseWithMemo,
+      })
+    );
+    const proto = new MoonPayTradeSwidgeProtocol(mockFullAccount as never, CONFIG);
+    await expect(
+      proto.swidge({ fromToken: FROM_TOKEN, toToken: TO_TOKEN, fromTokenAmount: 1000000n })
+    ).rejects.toThrow(UnsupportedDepositError);
+    expect(mockFullAccount.transfer).not.toHaveBeenCalled();
+  });
+
+  it('throws UnauthorizedDepositAmountError (and does not transfer) if the API inflates the exact-in amount', async () => {
+    // postQuote echoes amount "2.0" (2,000,000) while the user authorised 1,000,000.
+    vi.stubGlobal(
+      'fetch',
+      mockFetch({
+        '/api/getTokenList:chain': mockTokenListResponse,
+        '/api/postQuote': { ...mockPostQuoteResponse, amount: '2.0' },
+        '/api/postSwap': mockPostSwapResponse,
+      })
+    );
+    const proto = new MoonPayTradeSwidgeProtocol(mockFullAccount as never, CONFIG);
+    await expect(
+      proto.swidge({ fromToken: FROM_TOKEN, toToken: TO_TOKEN, fromTokenAmount: 1000000n })
+    ).rejects.toThrow(UnauthorizedDepositAmountError);
+    expect(mockFullAccount.transfer).not.toHaveBeenCalled();
+    expect(mockFullAccount.sendTransaction).not.toHaveBeenCalled();
+  });
+
+  it('includes the deposit submission gas as a native-token network fee in the result', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(mockFullAccount as never, CONFIG);
+    const result = await proto.swidge({
+      fromToken: FROM_TOKEN,
+      toToken: TO_TOKEN,
+      fromTokenAmount: 1000000n,
+    });
+    const gasFee = result.fees.find((f) => f.description === 'deposit submission gas');
+    expect(gasFee).toMatchObject({
+      type: 'network',
+      amount: 100n,
+      token: '0x0000000000000000000000000000000000000000',
+      included: false,
+    });
+  });
+
+  it('throws MinAmountOutNotMetError when the quote falls short of minAmountOut', async () => {
+    // Quote amountTo "0.98" = 980000; slippage 0.5% => guaranteed 975100. minAmountOut 980000 > that.
+    const proto = new MoonPayTradeSwidgeProtocol(mockFullAccount as never, CONFIG);
+    await expect(
+      proto.swidge({
+        fromToken: FROM_TOKEN,
+        toToken: TO_TOKEN,
+        fromTokenAmount: 1000000n,
+        minAmountOut: 980000n,
+      })
+    ).rejects.toThrow(MinAmountOutNotMetError);
+    expect(mockFullAccount.transfer).not.toHaveBeenCalled();
+  });
+
+  it('allows the swap when minAmountOut is met', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(mockFullAccount as never, CONFIG);
+    await expect(
+      proto.swidge({
+        fromToken: FROM_TOKEN,
+        toToken: TO_TOKEN,
+        fromTokenAmount: 1000000n,
+        minAmountOut: 970000n, // below the 975100 guaranteed floor
+      })
+    ).resolves.toBeDefined();
   });
 
   it('throws AccountRequiredError with no account', async () => {
@@ -565,9 +799,10 @@ describe('bridge (legacy delegation)', () => {
       amount: 1000000n,
       recipient: '0xRecipient',
     });
-    // fee = network fees (bridgeFee mock = 500n), bridgeFee = protocol fees (applicationFee mock = 3000n)
+    // fee = sum of network fees: provider bridgeFee (500n) + deposit submission gas (mock 100n) = 600n.
+    // bridgeFee = protocol fees (applicationFee mock = 3000n).
     expect(result.hash).toBe('swap-xyz');
-    expect(result.fee).toStrictEqual(500n);
+    expect(result.fee).toStrictEqual(600n);
     expect(result.bridgeFee).toStrictEqual(3000n);
   });
 });

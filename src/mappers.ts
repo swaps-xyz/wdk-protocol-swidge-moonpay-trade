@@ -12,28 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { formatUnits, parseUnits } from 'viem';
-
-/**
- * Convert a base-unit bigint to a human-readable decimal string.
- * e.g. 1500000n with 6 decimals → "1.5"
- */
-export function formatBaseUnitsToDecimal(baseUnits: bigint | string, decimals: number): string {
-  const value = typeof baseUnits === 'string' ? BigInt(baseUnits) : baseUnits;
-  return formatUnits(value, decimals);
-}
-
-/**
- * Convert a decimal fee string to base-unit bigint, accepting zero.
- * e.g. "0.003" with 6 decimals → 3000n, "0" → 0n
- */
-export function parseDecimalFeeToBaseUnits(decimalAmount: string, decimals: number): bigint {
-  const trimmed = decimalAmount.trim();
-  if (!trimmed || !/^[0-9.]+$/.test(trimmed)) {
-    throw new Error(`Invalid decimal amount: "${decimalAmount}"`);
-  }
-  return parseUnits(trimmed, decimals);
-}
+import BigNumber from 'bignumber.js';
 import type {
   SwidgeFee,
   SwidgeQuote,
@@ -43,12 +22,44 @@ import type {
   SwidgeSupportedToken,
 } from '@tetherto/wdk-wallet/protocols';
 
-import { InvalidTokenIdError, UnknownStatusError } from './errors.js';
+import { InvalidTokenIdError, MissingChainError, UnknownStatusError } from './errors.js';
+
+// ─── decimal ↔ base-unit conversions ──────────────────────────────────────────
+
+// bignumber.js (not viem) does the arithmetic: it is dependency-free pure JS, so it carries
+// no node:crypto import (unlike viem, which transitively pulls one in via @noble/hashes and
+// does not resolve under the Bare runtime).
+
+/**
+ * Convert a base-unit bigint to a human-readable decimal string.
+ * e.g. 1500000n with 6 decimals → "1.5"
+ */
+export function formatBaseUnitsToDecimal(baseUnits: bigint | string, decimals: number): string {
+  const value = typeof baseUnits === 'string' ? baseUnits : baseUnits.toString();
+  return new BigNumber(value).shiftedBy(-decimals).toFixed();
+}
+
+/**
+ * Convert a non-negative decimal string to base-unit bigint, accepting zero.
+ * Digits beyond the token's precision are rounded half-up.
+ * e.g. "0.003" with 6 decimals → 3000n, "0" → 0n
+ */
+export function parseDecimalFeeToBaseUnits(decimalAmount: string, decimals: number): bigint {
+  const trimmed = decimalAmount.trim();
+  // Explicit format check (rather than trusting BigNumber's more permissive parser, which also
+  // accepts scientific notation and signs) since this parses a decimal string from the API.
+  if (!/^(\d+(\.\d*)?|\.\d+)$/.test(trimmed)) {
+    throw new Error(`Invalid decimal amount: "${decimalAmount}"`);
+  }
+  return BigInt(
+    new BigNumber(trimmed).shiftedBy(decimals).integerValue(BigNumber.ROUND_HALF_UP).toFixed()
+  );
+}
 
 // Token identifier format used by this module: "<chainId>:<tokenAddress>"
 // e.g. "1:0xdAC17F958D2ee523a2206206994597C13D831ec7" for USDT on Ethereum mainnet
 
-/** Parse our provider-specific token identifier into chainId + address components. */
+/** Parse the `"<chainId>:<address>"` token identifier into chainId + address components. */
 export function parseTokenId(tokenId: string): { chainId: number; address: string } {
   const colon = tokenId.indexOf(':');
   if (colon < 1) throw new InvalidTokenIdError(tokenId);
@@ -57,18 +68,45 @@ export function parseTokenId(tokenId: string): { chainId: number; address: strin
   return { chainId, address: tokenId.slice(colon + 1) };
 }
 
+/**
+ * Resolve a token to chainId + address, accepting either the standard plain address form (with the
+ * chain supplied via `fallbackChain` — e.g. `fromChain`, `toChain`, or the source chain) or the
+ * opt-in `"<chainId>:<address>"` form (whose embedded chain always wins).
+ */
+export function resolveToken(
+  token: string,
+  fallbackChain?: string | number
+): { chainId: number; address: string } {
+  if (token.includes(':')) return parseTokenId(token);
+  // Plain address: the chain comes from the caller-supplied hint (fromChain / toChain / source).
+  if (fallbackChain === undefined) throw new MissingChainError(token);
+  const chainId = Number(fallbackChain);
+  if (!Number.isInteger(chainId) || chainId <= 0) throw new MissingChainError(token);
+  return { chainId, address: token };
+}
+
 // ─── API response shapes ───────────────────────────────────────────────────────
 
 /**
- * Serialised Payment field from ActionResponse (bigints become strings after JSON).
- * Used by GET /api/getQuote response.
+ * A SwapsXYZ v2 `Payment` (a `TokenInfo` plus `amount`/`usdAmount`) as it appears in the
+ * GET /api/getQuote response, i.e. after JSON serialisation where the `amount` bigint becomes a
+ * decimal string. Mirrors the upstream `Payment`/`TokenInfo` contract.
  */
 interface SerializedPayment {
+  /** Token amount in base units; a bigint serialised to a string by the API. */
   amount: string;
+  /** Token contract address. */
   address: string;
+  /** Chain identifier. */
   chainId: number;
-  symbol?: string;
-  [key: string]: unknown;
+  decimals: number;
+  symbol: string;
+  name: string;
+  isNative: boolean;
+  logo?: string;
+  swapsXyzCode?: string;
+  /** Fiat (USD) value of the amount, when the API prices it. */
+  usdAmount?: number;
 }
 
 /** Shape returned by GET /api/getQuote (ActionResponse minus tx/txId). */
@@ -111,14 +149,28 @@ interface PostSwapResponse {
   expiryUnix: number;
 }
 
-/** Shape returned by GET /api/getStatus. */
+/**
+ * Shape returned by GET /api/getStatus — the SwapsXYZ public `TxStatus` (extends `TxCore`).
+ * All scalar fields are modelled; only `status` is guaranteed, the rest are populated as the swap
+ * progresses (e.g. the tx hashes appear once broadcast). The nested provider objects on `TxStatus`
+ * (`bridgeDetails`, `srcTx`/`dstTx` on-chain records, `usdRates`) are intentionally not modelled —
+ * this module does not read them.
+ */
 interface GetStatusResponse {
+  /** Raw provider status; mapped to a `SwidgeStatus` by `toSwidgeStatusResult`. */
   status: string;
-  srcTxHash?: string;
-  dstTxHash?: string;
+  /** Swaps tracking id (echoes the queried `txId`). */
+  txId?: string;
+  /** Provider-side identifier used to match bridge transactions. */
+  providerTxId?: string;
+  /** Source (deposit) address / sender. */
+  sender?: string;
   srcChainId?: number;
   dstChainId?: number;
-  [key: string]: unknown;
+  srcTxHash?: string;
+  dstTxHash?: string;
+  /** Fiat (USD) value of the swap, when priced. */
+  usdValue?: number;
 }
 
 /** A single token entry from GET /api/getTokenList?chainId=<id>. */
@@ -155,10 +207,12 @@ function paymentAmountToBigInt(amount: string): bigint {
 }
 
 function paymentToFeeFromQuote(payment: SerializedPayment, type: SwidgeFee['type']): SwidgeFee {
+  // Fee token is the plain contract address — chain is carried by the `chain` field, so the
+  // "<chainId>:<address>" identifier format would be redundant here.
   return {
     type,
     amount: paymentAmountToBigInt(payment.amount),
-    token: `${payment.chainId}:${payment.address}`,
+    token: payment.address,
     chain: payment.chainId,
   };
 }
@@ -188,57 +242,87 @@ export function toSwidgeQuote(response: GetQuoteResponse): SwidgeQuote {
 
 // ─── swidge mapper ─────────────────────────────────────────────────────────────
 
+/** SwapsXYZ native-token sentinel address, used to denominate the deposit-submission gas fee. */
+export const NATIVE_TOKEN_ADDRESS = '0x0000000000000000000000000000000000000000';
+
 /**
- * Map POST /api/postQuote + POST /api/postSwap responses to SwidgeResult.
+ * Build the deposit-submission gas fee entry (paid by the wallet account in the source chain's
+ * native token, not included in the provider's quoted amounts), or `null` when the gas is zero
+ * (e.g. sponsored gasless accounts). The provider `bridgeFee` does not cover this cost.
+ */
+export function nativeGasFee(srcChainId: number, gas: bigint): SwidgeFee | null {
+  if (gas <= 0n) return null;
+  return {
+    type: 'network',
+    amount: gas,
+    token: NATIVE_TOKEN_ADDRESS,
+    chain: srcChainId,
+    included: false,
+    description: 'deposit submission gas',
+  };
+}
+
+/**
+ * The postQuote amounts, already parsed from decimal strings to base-unit bigints. Parsing (and
+ * thus validation of the decimal strings) happens once, up front, before the deposit is submitted
+ * — so a malformed value can never throw after funds have moved.
+ */
+export interface ParsedQuoteAmounts {
+  /** Source tokens spent (fromToken base units). */
+  amount: bigint;
+  /** Destination tokens received (toToken base units). */
+  amountTo: bigint;
+  /** MoonPay spread (fromToken base units). */
+  applicationFee: bigint;
+  /** Underlying protocol fee (fromToken base units). */
+  protocolFee: bigint;
+  /** Network/bridge fee (fromToken base units). */
+  bridgeFee: bigint;
+}
+
+/**
+ * Build the SwidgeResult from the postSwap response, the pre-parsed quote amounts, and the on-chain
+ * deposit details. Pure assembly: it does no parsing, so it cannot throw after the deposit is sent.
  *
- * postQuote returns decimal strings for all amounts; decimalStringToBigInt converts
- * them back to base-unit bigints using the token's decimals.
- *
- * Note: transactions[].hash is set to swapId (the deposit-flow tracking ID), not an
- * on-chain transaction hash. Confirmed on-chain hashes are available via getSwidgeStatus
- * after the wallet submits the transfer.
- *
- * @param fromDecimals - Decimals of the source token (used to parse fee strings).
- * @param toDecimals - Decimals of the destination token (used to parse amountTo).
+ * @param amounts - The quote amounts, parsed to bigints up front (see {@link ParsedQuoteAmounts}).
+ * @param sourceTxHash - On-chain hash of the deposit transfer the wallet just broadcast.
+ * @param depositGas - Gas the account paid to submit the deposit; added as a network fee when non-zero.
  */
 export function toSwidgeResult(
-  quote: PostQuoteResponse,
   swap: PostSwapResponse,
   srcChainId: number,
   srcTokenAddress: string,
-  fromDecimals: number,
-  toDecimals: number
+  amounts: ParsedQuoteAmounts,
+  sourceTxHash: string,
+  depositGas: bigint
 ): SwidgeResult {
-  const fromToken = `${srcChainId}:${srcTokenAddress}`;
+  // Fee token is the plain contract address; the chain is carried by the `chain` field.
   const fees: SwidgeFee[] = [
-    {
-      type: 'protocol',
-      amount: parseDecimalFeeToBaseUnits(quote.applicationFee, fromDecimals),
-      token: fromToken,
-      chain: srcChainId,
-    },
-    {
-      type: 'network',
-      amount: parseDecimalFeeToBaseUnits(quote.bridgeFee, fromDecimals),
-      token: fromToken,
-      chain: srcChainId,
-    },
+    { type: 'protocol', amount: amounts.applicationFee, token: srcTokenAddress, chain: srcChainId },
+    { type: 'network', amount: amounts.bridgeFee, token: srcTokenAddress, chain: srcChainId },
   ];
-  const protocolFeeAmount = parseDecimalFeeToBaseUnits(quote.protocolFee, fromDecimals);
-  if (protocolFeeAmount > 0n) {
-    fees.push({ type: 'other', amount: protocolFeeAmount, token: fromToken, chain: srcChainId });
+  if (amounts.protocolFee > 0n) {
+    fees.push({
+      type: 'other',
+      amount: amounts.protocolFee,
+      token: srcTokenAddress,
+      chain: srcChainId,
+    });
   }
+  // The deposit-submission gas is not covered by the provider's bridgeFee; surface it.
+  const gasFee = nativeGasFee(srcChainId, depositGas);
+  if (gasFee) fees.push(gasFee);
 
-  // ponytail: swapId is our internal tracking ID, not an on-chain tx hash.
-  // Confirmed on-chain hashes are returned by getSwidgeStatus after the wallet
-  // submits the deposit transfer. No approval entry — the deposit flow is a direct
-  // token transfer, so no approve() call is required.
+  // id is the provider tracking ID (used by getSwidgeStatus); hash/transactions carry the
+  // real on-chain source-deposit hash from the wallet transfer. No approval entry — the
+  // deposit flow is a direct token transfer, so no approve() call is required.
   return {
     id: swap.swapId,
+    hash: sourceTxHash,
     fees,
-    fromTokenAmount: parseDecimalFeeToBaseUnits(quote.amount, fromDecimals),
-    toTokenAmount: parseDecimalFeeToBaseUnits(quote.amountTo, toDecimals),
-    transactions: [{ hash: swap.swapId, type: 'source' as const, chain: srcChainId }],
+    fromTokenAmount: amounts.amount,
+    toTokenAmount: amounts.amountTo,
+    transactions: [{ hash: sourceTxHash, type: 'source' as const, chain: srcChainId }],
   };
 }
 

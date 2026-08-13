@@ -1,13 +1,109 @@
 import { describe, expect, it } from 'vitest';
-import { InvalidTokenIdError, UnknownStatusError } from './errors.js';
+import { InvalidTokenIdError, MissingChainError, UnknownStatusError } from '../src/errors.js';
 import {
+  formatBaseUnitsToDecimal,
+  parseDecimalFeeToBaseUnits,
   parseTokenId,
+  resolveToken,
   toSwidgeQuote,
   toSwidgeResult,
   toSwidgeStatusResult,
   toSwidgeSupportedChain,
   toSwidgeSupportedToken,
-} from './mappers.js';
+} from '../src/mappers.js';
+
+// ─── formatBaseUnitsToDecimal ─────────────────────────────────────────────────
+
+describe('formatBaseUnitsToDecimal', () => {
+  it('formats a bigint with trailing fraction zeros stripped', () => {
+    expect(formatBaseUnitsToDecimal(1500000n, 6)).toBe('1.5');
+  });
+
+  it('accepts a string base-units input', () => {
+    expect(formatBaseUnitsToDecimal('1500000', 6)).toBe('1.5');
+  });
+
+  it('formats zero', () => {
+    expect(formatBaseUnitsToDecimal(0n, 6)).toBe('0');
+  });
+
+  it('formats a whole number with no fraction', () => {
+    expect(formatBaseUnitsToDecimal(2000000n, 6)).toBe('2');
+  });
+
+  it('formats with zero decimals (no fractional part possible)', () => {
+    expect(formatBaseUnitsToDecimal(42n, 0)).toBe('42');
+  });
+
+  it('pads a value smaller than the decimal scale with leading zeros', () => {
+    expect(formatBaseUnitsToDecimal(3n, 6)).toBe('0.000003');
+  });
+
+  it('formats a negative amount', () => {
+    expect(formatBaseUnitsToDecimal(-1500000n, 6)).toBe('-1.5');
+  });
+
+  it('round-trips a large 18-decimal amount exactly', () => {
+    const wei = 123456789012345678n;
+    expect(formatBaseUnitsToDecimal(wei, 18)).toBe('0.123456789012345678');
+  });
+});
+
+// ─── parseDecimalFeeToBaseUnits ───────────────────────────────────────────────
+
+describe('parseDecimalFeeToBaseUnits', () => {
+  it('parses a simple decimal', () => {
+    expect(parseDecimalFeeToBaseUnits('0.003', 6)).toBe(3000n);
+  });
+
+  it('parses zero', () => {
+    expect(parseDecimalFeeToBaseUnits('0', 6)).toBe(0n);
+  });
+
+  it('parses a whole number with no decimal point', () => {
+    expect(parseDecimalFeeToBaseUnits('5', 6)).toBe(5000000n);
+  });
+
+  it('parses a leading-dot decimal', () => {
+    expect(parseDecimalFeeToBaseUnits('.5', 6)).toBe(500000n);
+  });
+
+  it('rounds half-up at exactly .5 past the token precision', () => {
+    expect(parseDecimalFeeToBaseUnits('0.0000005', 6)).toBe(1n);
+  });
+
+  it('rounds down below .5 past the token precision', () => {
+    expect(parseDecimalFeeToBaseUnits('0.0000004', 6)).toBe(0n);
+  });
+
+  it('rounds up above .5 past the token precision', () => {
+    expect(parseDecimalFeeToBaseUnits('0.00000051', 6)).toBe(1n);
+  });
+
+  it('round-trips a large 18-decimal amount exactly', () => {
+    expect(parseDecimalFeeToBaseUnits('0.123456789012345678', 18)).toBe(123456789012345678n);
+  });
+
+  it('throws for scientific notation', () => {
+    expect(() => parseDecimalFeeToBaseUnits('1e21', 6)).toThrow('Invalid decimal amount');
+  });
+
+  it('throws for a negative amount', () => {
+    expect(() => parseDecimalFeeToBaseUnits('-1', 6)).toThrow('Invalid decimal amount');
+  });
+
+  it('throws for a non-numeric string', () => {
+    expect(() => parseDecimalFeeToBaseUnits('abc', 6)).toThrow('Invalid decimal amount');
+  });
+
+  it('throws for an empty string', () => {
+    expect(() => parseDecimalFeeToBaseUnits('', 6)).toThrow('Invalid decimal amount');
+  });
+
+  it('throws for multiple decimal points', () => {
+    expect(() => parseDecimalFeeToBaseUnits('1.2.3', 6)).toThrow('Invalid decimal amount');
+  });
+});
 
 // ─── parseTokenId ─────────────────────────────────────────────────────────────
 
@@ -38,6 +134,26 @@ describe('parseTokenId', () => {
   });
 });
 
+// ─── resolveToken ─────────────────────────────────────────────────────────────
+
+describe('resolveToken', () => {
+  it('uses the embedded chain for the "<chainId>:<address>" form (fallback ignored)', () => {
+    expect(resolveToken('1:0xUSDC', 10)).toStrictEqual({ chainId: 1, address: '0xUSDC' });
+  });
+
+  it('derives the chain from the fallback for a plain address', () => {
+    expect(resolveToken('0xUSDC', 8453)).toStrictEqual({ chainId: 8453, address: '0xUSDC' });
+  });
+
+  it('throws MissingChainError for a plain address with no fallback chain', () => {
+    expect(() => resolveToken('0xUSDC')).toThrow(MissingChainError);
+  });
+
+  it('throws MissingChainError for a plain address with an invalid fallback chain', () => {
+    expect(() => resolveToken('0xUSDC', 0)).toThrow(MissingChainError);
+  });
+});
+
 // ─── toSwidgeQuote ────────────────────────────────────────────────────────────
 
 const makePayment = (amount: string, address: string, chainId: number) => ({
@@ -45,6 +161,9 @@ const makePayment = (amount: string, address: string, chainId: number) => ({
   address,
   chainId,
   symbol: 'TEST',
+  decimals: 18,
+  name: 'Test Token',
+  isNative: false,
 });
 
 const baseQuoteResponse = {
@@ -106,25 +225,15 @@ describe('toSwidgeQuote', () => {
     expect(quote.expiry).toBe(1800000000);
   });
 
-  it('fee token uses chainId:address format', () => {
+  it('fee token is the plain contract address (chain carried by the chain field)', () => {
     const quote = toSwidgeQuote(baseQuoteResponse);
     const protocolFee = quote.fees.find((f) => f.type === 'protocol');
-    expect(protocolFee?.token).toBe('1:0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48');
+    expect(protocolFee?.token).toBe('0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48');
+    expect(protocolFee?.chain).toBe(1);
   });
 });
 
 // ─── toSwidgeResult ───────────────────────────────────────────────────────────
-
-// postQuote returns decimal strings; 6 decimals for both tokens in these fixtures.
-const basePostQuote = {
-  quoteId: 'q-123',
-  amount: '1.0', // 1 USDC (6 decimals) = 1000000 base units
-  amountTo: '0.98', // 0.98 USDT (6 decimals) = 980000 base units
-  applicationFee: '0.003', // = 3000 base units
-  protocolFee: '0',
-  bridgeFee: '0.0005', // = 500 base units
-  expiryUnix: 1800000000,
-};
 
 const basePostSwap = {
   swapId: 'swap-abc',
@@ -135,83 +244,67 @@ const basePostSwap = {
   expiryUnix: 1800000000,
 };
 
-const FROM_DECIMALS = 6;
-const TO_DECIMALS = 6;
+const SOURCE_TX_HASH = '0xSourceTxHash';
+const SRC_ADDRESS = '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48';
+
+// Amounts already parsed to base-unit bigints, as swidge() does before calling toSwidgeResult.
+const baseAmounts = {
+  amount: 1000000n, // 1 USDC
+  amountTo: 980000n, // 0.98 USDT
+  applicationFee: 3000n,
+  protocolFee: 0n,
+  bridgeFee: 500n,
+};
 
 describe('toSwidgeResult', () => {
+  // Inputs are invariant across these cases — build the result once and assert slices.
+  // depositGas 0n: no gas fee entry (keeps the existing fee assertions unchanged).
+  const result = toSwidgeResult(basePostSwap, 1, SRC_ADDRESS, baseAmounts, SOURCE_TX_HASH, 0n);
+
+  it('uses the on-chain source tx hash for result.hash and the source transaction', () => {
+    expect(result.hash).toBe(SOURCE_TX_HASH);
+    expect(result.transactions?.find((t) => t.type === 'source')?.hash).toBe(SOURCE_TX_HASH);
+  });
+
   it('sets id to swapId', () => {
-    const result = toSwidgeResult(
-      basePostQuote,
-      basePostSwap,
-      1,
-      '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48',
-      FROM_DECIMALS,
-      TO_DECIMALS
-    );
     expect(result.id).toBe('swap-abc');
   });
 
-  it('converts decimal amount strings to base-unit bigints', () => {
-    const result = toSwidgeResult(
-      basePostQuote,
-      basePostSwap,
-      1,
-      '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48',
-      FROM_DECIMALS,
-      TO_DECIMALS
-    );
+  it('maps the parsed amounts to fromTokenAmount / toTokenAmount', () => {
     expect(result.fromTokenAmount).toStrictEqual(1000000n);
     expect(result.toTokenAmount).toStrictEqual(980000n);
   });
 
-  it('converts decimal fee strings to base-unit bigints', () => {
-    const result = toSwidgeResult(
-      basePostQuote,
-      basePostSwap,
-      1,
-      '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48',
-      FROM_DECIMALS,
-      TO_DECIMALS
-    );
+  it('maps the parsed fees to protocol / network entries', () => {
     expect(result.fees.find((f) => f.type === 'protocol')?.amount).toStrictEqual(3000n);
     expect(result.fees.find((f) => f.type === 'network')?.amount).toStrictEqual(500n);
   });
 
   it('always includes source transaction', () => {
-    const result = toSwidgeResult(
-      basePostQuote,
-      basePostSwap,
-      1,
-      '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48',
-      FROM_DECIMALS,
-      TO_DECIMALS
-    );
     expect(result.transactions?.find((t) => t.type === 'source')).toBeDefined();
   });
 
   it('does not include approval transaction (deposit model uses direct transfer)', () => {
     // In the deposit flow the wallet sends tokens directly to depositAddress — no approve() needed.
-    const result = toSwidgeResult(
-      basePostQuote,
-      basePostSwap,
-      1,
-      '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48',
-      FROM_DECIMALS,
-      TO_DECIMALS
-    );
     expect(result.transactions?.find((t) => t.type === 'approval')).toBeUndefined();
   });
 
   it('fees array is non-empty', () => {
-    const result = toSwidgeResult(
-      basePostQuote,
-      basePostSwap,
-      1,
-      '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48',
-      FROM_DECIMALS,
-      TO_DECIMALS
-    );
     expect(result.fees.length).toBeGreaterThan(0);
+  });
+
+  it('appends a native-token deposit gas fee when depositGas is non-zero', () => {
+    const withGas = toSwidgeResult(basePostSwap, 1, SRC_ADDRESS, baseAmounts, SOURCE_TX_HASH, 21000n);
+    const gasFee = withGas.fees.find(
+      (f) => f.type === 'network' && f.token === '0x0000000000000000000000000000000000000000'
+    );
+    expect(gasFee).toMatchObject({ amount: 21000n, chain: 1, included: false });
+  });
+
+  it('omits the gas fee when depositGas is zero', () => {
+    expect(
+      result.fees.some((f) => f.token === '0x0000000000000000000000000000000000000000')
+    ).toBe(false);
   });
 });
 

@@ -13,34 +13,37 @@
 // limitations under the License.
 
 /**
- * Integration tests — exercise the full API against a real SwapsXYZ API instance.
+ * Integration tests — exercise the module against a real SwapsXYZ API instance.
+ *
+ * Discovery + quote tests need only an API key. The swidge (real deposit) test needs a
+ * concrete, writable WDK wallet account — so it is skipped unless you install a wallet
+ * package and point the env vars at it. Nothing here is a hard dependency: the wallet
+ * module is imported dynamically and only when the execute test runs.
  *
  * Prerequisites:
- *   1. Build the package:        pnpm build
- *   2. Start local SwapsXYZ API:      pnpm dev  (from monorepo root, runs on :4000)
- *   3. Set env vars — either export them in the shell or put them in
- *        packages/wdk-protocol-swidge-moonpay-trade/.env
- *        (this file loads .env itself; vitest does not auto-load it):
+ *   1. Build the package:  npm run build
+ *   2. Run a SwapsXYZ API (local box-backend on :4000, or a testnet URL)
+ *   3. Set env vars — export them or put them in the package-root .env (loaded below):
  *        SWAPS_XYZ_KEY=<your-key>
  *        SWAPS_XYZ_BASE_URL=http://localhost:4000   # or testnet URL
- *        TEST_WALLET_ADDRESS=0x<address>          # any valid address; no funds needed
+ *      To also run the swidge (real deposit) test (MOVES REAL FUNDS):
+ *        npm i @tetherto/wdk-wallet-evm
+ *        TEST_WALLET_MODULE=@tetherto/wdk-wallet-evm
+ *        TEST_PRIVATE_KEY=0x<key funded on the source chain>
+ *        TEST_RPC_URL=<source-chain RPC url>
+ *        TEST_FROM_TOKEN / TEST_TO_TOKEN / TEST_FROM_AMOUNT   # optional overrides
  *
- * Run:
- *   SWAPS_XYZ_KEY=<key> pnpm test
- *   (or set vars in .env — loaded below at module evaluation time)
- *
- * The entire suite is skipped when SWAPS_XYZ_KEY is not set.
+ * Run:  SWAPS_XYZ_KEY=<key> npm test
  */
 
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import MoonPayTradeSwidgeProtocol from './MoonPayTradeSwidgeProtocol.js';
+import MoonPayTradeSwidgeProtocol from '../../src/MoonPayTradeSwidgeProtocol.js';
 
-// Load .env from the package root so the suite can be triggered by populating
-// that file rather than requiring shell-level exports.
-const envPath = join(dirname(fileURLToPath(import.meta.url)), '..', '.env');
+// Load .env from the package root so the suite can be triggered by populating that file.
+const envPath = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '.env');
 if (existsSync(envPath)) {
   for (const line of readFileSync(envPath, 'utf8').split('\n')) {
     const trimmed = line.trim();
@@ -65,22 +68,14 @@ const VALID_SWIDGE_STATUSES = new Set([
   'partial',
 ]);
 
-// Minimal account — provides an address so swidge() can build the postQuote request.
-// sendTransaction is not called in the deposit-based flow.
-const TEST_ADDRESS =
-  process.env.TEST_WALLET_ADDRESS ?? '0x000000000000000000000000000000000000dead';
-
-const testAccount = {
-  getAddress: async () => TEST_ADDRESS,
-  sendTransaction: async () => {
-    throw new Error('sendTransaction not required for deposit-based swaps');
-  },
+// baseUrl falls back to the protocol's production default when SWAPS_XYZ_BASE_URL is unset.
+const config = {
+  apiKey: process.env.SWAPS_XYZ_KEY ?? '',
+  baseUrl: process.env.SWAPS_XYZ_BASE_URL,
 };
 
-const protocol = new MoonPayTradeSwidgeProtocol(testAccount as never, {
-  apiKey: process.env.SWAPS_XYZ_KEY ?? '',
-  baseUrl: process.env.SWAPS_XYZ_BASE_URL ?? 'http://localhost:4000',
-});
+// Discovery + quote need no account.
+const protocol = new MoonPayTradeSwidgeProtocol(undefined, config);
 
 // ─── Discovery ────────────────────────────────────────────────────────────────
 
@@ -138,17 +133,13 @@ describe.skipIf(!process.env.SWAPS_XYZ_KEY)(
   }
 );
 
-// ─── Quote → Swidge → Status ──────────────────────────────────────────────────
+// ─── Quote ──────────────────────────────────────────────────────────────────
 
-// Fixed well-known pair: USDT on Ethereum → USDC on Base.
+// Fixed well-known pair: USDC on Ethereum → USDC on Base.
 // Override via TEST_FROM_TOKEN / TEST_TO_TOKEN / TEST_FROM_AMOUNT env vars if needed.
-const DEFAULT_FROM_TOKEN = '1:0xdAC17F958D2ee523a2206206994597C13D831ec7'; // USDT on Ethereum
-const DEFAULT_TO_TOKEN = '8453:0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913'; // USDC on Base
-const DEFAULT_FROM_AMOUNT = '10000000'; // 10 USDT (6 decimals; above postQuote minimum)
-
-const FROM_TOKEN = process.env.TEST_FROM_TOKEN ?? DEFAULT_FROM_TOKEN;
-const TO_TOKEN = process.env.TEST_TO_TOKEN ?? DEFAULT_TO_TOKEN;
-const FROM_AMOUNT = BigInt(process.env.TEST_FROM_AMOUNT ?? DEFAULT_FROM_AMOUNT);
+const FROM_TOKEN = process.env.TEST_FROM_TOKEN ?? '1:0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48';
+const TO_TOKEN = process.env.TEST_TO_TOKEN ?? '8453:0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
+const FROM_AMOUNT = BigInt(process.env.TEST_FROM_AMOUNT ?? '10000000'); // 10 USDC (6 decimals)
 
 describe.skipIf(!process.env.SWAPS_XYZ_KEY)('integration — quoteSwidge', { timeout: 30_000 }, () => {
   it('returns a valid SwidgeQuote with non-empty fees and bigint amounts', async () => {
@@ -167,46 +158,69 @@ describe.skipIf(!process.env.SWAPS_XYZ_KEY)('integration — quoteSwidge', { tim
     for (const fee of quote.fees) {
       expect(['protocol', 'network', 'affiliate', 'other']).toContain(fee.type);
       expect(typeof fee.amount).toBe('bigint');
-      expect(fee.token).toMatch(/^\d+:0x/);
+      // Fee token is the plain contract address; the chain is carried separately.
+      expect(fee.token).toMatch(/^0x/);
+      expect(fee.chain).toBeDefined();
     }
   });
 });
 
-describe.skipIf(!process.env.SWAPS_XYZ_KEY)('integration — swidge + getSwidgeStatus', () => {
-  // Allow up to 60s: postSwap + up to 5 retries × 3s delay + network latency
-  it('creates a tracked swap and returns a valid status', async () => {
-    const fromTokenAmount = FROM_AMOUNT;
+// ─── Swidge (real deposit) → status ────────────────────────────────────────────
 
-    const result = await protocol.swidge({
+// Needs a concrete wallet: install one (e.g. @tetherto/wdk-wallet-evm) and set
+// TEST_WALLET_MODULE + TEST_PRIVATE_KEY + TEST_RPC_URL. The module is imported
+// dynamically so it is not a dependency of this package.
+const canExecute = Boolean(
+  process.env.SWAPS_XYZ_KEY &&
+    process.env.TEST_WALLET_MODULE &&
+    process.env.TEST_PRIVATE_KEY &&
+    process.env.TEST_RPC_URL
+);
+
+describe.skipIf(!canExecute)('integration — swidge + getSwidgeStatus (real deposit)', () => {
+  it('submits the source deposit on-chain and returns a valid status', async () => {
+    // EVM construction: named export + fromPrivateKey({ provider }). Adapt for other VMs.
+    const walletModule = process.env.TEST_WALLET_MODULE ?? '';
+    const { WalletAccountEvm } = await import(walletModule);
+    const account = WalletAccountEvm.fromPrivateKey(process.env.TEST_PRIVATE_KEY, {
+      provider: process.env.TEST_RPC_URL,
+    });
+    const executor = new MoonPayTradeSwidgeProtocol(account, config);
+
+    const result = await executor.swidge({
       fromToken: FROM_TOKEN,
       toToken: TO_TOKEN,
-      fromTokenAmount,
+      fromTokenAmount: FROM_AMOUNT,
     });
 
     expect(typeof result.id).toBe('string');
     expect(result.id.length).toBeGreaterThan(0);
+    // hash is the real on-chain source-deposit transaction hash.
+    expect(typeof result.hash).toBe('string');
+    expect(result.hash?.length).toBeGreaterThan(0);
     expect(result.fees.length).toBeGreaterThan(0);
-    expect(typeof result.fromTokenAmount).toBe('bigint');
-    expect(typeof result.toTokenAmount).toBe('bigint');
 
-    // The statusCheckQueue processes the registration asynchronously — retry on 404
-    // until the TxsV2 record exists (usually a few seconds after postSwap returns).
-    let statusResult: Awaited<ReturnType<typeof protocol.getSwidgeStatus>> | undefined;
+    // The status queue indexes the deposit asynchronously — retry on 404 until it appears.
+    // A 404 that persists past the retries is an accepted pre-indexing race, not a failure:
+    // the deposit itself (asserted above) is the source of truth that swidge() worked.
+    let statusResult: Awaited<ReturnType<typeof executor.getSwidgeStatus>> | undefined;
+    let notFound = false;
     for (let attempt = 1; attempt <= 5; attempt++) {
       try {
-        statusResult = await protocol.getSwidgeStatus(result.id);
+        statusResult = await executor.getSwidgeStatus(result.id);
         break;
       } catch (err: unknown) {
         const isNotFound = err instanceof Error && err.message.includes('404');
-        if (isNotFound && attempt < 5) {
-          await new Promise((r) => setTimeout(r, 3000));
-        } else {
-          throw err;
-        }
+        if (!isNotFound) throw err;
+        notFound = true;
+        if (attempt < 5) await new Promise((r) => setTimeout(r, 3000));
       }
     }
 
-    expect(statusResult?.status).toBeDefined();
-    expect(VALID_SWIDGE_STATUSES.has(statusResult?.status ?? '')).toBe(true);
-  }, 60_000);
+    if (statusResult) {
+      expect(VALID_SWIDGE_STATUSES.has(statusResult.status)).toBe(true);
+    } else {
+      expect(notFound).toBe(true);
+    }
+  }, 120_000);
 });

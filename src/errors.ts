@@ -20,6 +20,52 @@ export class AccountRequiredError extends Error {
   }
 }
 
+/**
+ * Thrown when the deposit address requires a memo/tag that cannot be conveyed via the
+ * wallet account's transfer(), so sending would risk losing funds. Guards non-EVM /
+ * memo-based deposit flows that this module does not yet support.
+ */
+export class UnsupportedDepositError extends Error {
+  override readonly name = 'UnsupportedDepositError';
+  constructor(public readonly depositAddress: string) {
+    super(
+      `Deposit to ${depositAddress} requires a memo/tag, which is not supported by this module`
+    );
+  }
+}
+
+/**
+ * Thrown when the API-returned source amount to deposit exceeds the amount the user authorised
+ * (exact-in). Guards against a tampered/MITM API inflating the transfer beyond user intent.
+ */
+export class UnauthorizedDepositAmountError extends Error {
+  override readonly name = 'UnauthorizedDepositAmountError';
+  constructor(
+    public readonly authorized: bigint,
+    public readonly actual: bigint
+  ) {
+    super(
+      `Deposit amount ${actual} exceeds the user-authorised amount ${authorized}; refusing to transfer`
+    );
+  }
+}
+
+/**
+ * Thrown when the freshly fetched quote's guaranteed output is below the caller's
+ * `minAmountOut`. Guards quote-then-swidge flows where the rate moved between the two calls.
+ */
+export class MinAmountOutNotMetError extends Error {
+  override readonly name = 'MinAmountOutNotMetError';
+  constructor(
+    public readonly minAmountOut: bigint,
+    public readonly guaranteedAmountOut: bigint
+  ) {
+    super(
+      `Quote's guaranteed output ${guaranteedAmountOut} is below the requested minimum ${minAmountOut}`
+    );
+  }
+}
+
 /** Thrown when a fee guard (maxProtocolFeeBps or maxNetworkFeeBps) is exceeded. */
 export class FeeLimitExceededError extends Error {
   override readonly name = 'FeeLimitExceededError';
@@ -40,11 +86,28 @@ export class UnknownStatusError extends Error {
   }
 }
 
-/** Thrown when a token identifier does not match the expected "<chainId>:<address>" format. */
+/**
+ * Thrown when a token given in the `"<chainId>:<address>"` identifier form is malformed (bad or
+ * missing chain id). Plain addresses do not use this form — see {@link MissingChainError}.
+ */
 export class InvalidTokenIdError extends Error {
   override readonly name = 'InvalidTokenIdError';
   constructor(public readonly tokenId: string) {
     super(`Invalid SwapsXYZ token identifier: "${tokenId}" (expected "<chainId>:<address>")`);
+  }
+}
+
+/**
+ * Thrown when a token is given as a plain contract address but no chain can be determined for it
+ * (no `fromChain`/`toChain` supplied, or an invalid one). Provide the chain, or use the opt-in
+ * `"<chainId>:<address>"` identifier form.
+ */
+export class MissingChainError extends Error {
+  override readonly name = 'MissingChainError';
+  constructor(public readonly token: string) {
+    super(
+      `No chain for token "${token}": pass fromChain/toChain, or use the "<chainId>:<address>" form`
+    );
   }
 }
 

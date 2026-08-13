@@ -1,12 +1,20 @@
 /**
  * End-to-end example: discover tokens → quote → swidge → poll status.
  *
+ * Discovery and quoting need only an API key. Executing a swidge submits the source
+ * deposit ON-CHAIN, so it requires a real, writable WDK wallet account. This example
+ * uses the EVM wallet; install it to run the execute path:
+ *
+ *   npm i @tetherto/wdk-wallet-evm
+ *
  * Prerequisites:
  *   1. npm run build
  *   2. Set env vars in .env (or export them):
  *        SWAPS_XYZ_KEY=<your-key>
- *        SWAPS_XYZ_BASE_URL=http://localhost:4000   # or omit for production
- *        TEST_WALLET_ADDRESS=0x<address>          # required for swidge
+ *        SWAPS_XYZ_BASE_URL=http://localhost:4000   # or a testnet URL; omit for production
+ *      To also run the execute + poll path (moves real funds):
+ *        TEST_PRIVATE_KEY=0x<key funded on the source chain>
+ *        TEST_RPC_URL=<source-chain RPC url>
  *
  * Run:
  *   node examples/e2e.mjs
@@ -15,7 +23,14 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import MoonPayTradeSwidgeProtocol from '../dist/index.js';
+
+// Import the built module, with a clear error if the build step was skipped.
+const distUrl = new URL('../dist/index.mjs', import.meta.url);
+if (!existsSync(fileURLToPath(distUrl))) {
+  console.error('dist/index.mjs not found — run `npm run build` first, then re-run this example.');
+  process.exit(1);
+}
+const { default: MoonPayTradeSwidgeProtocol } = await import(distUrl.href);
 
 // Load .env from the package root if present
 const envPath = join(dirname(fileURLToPath(import.meta.url)), '..', '.env');
@@ -36,12 +51,14 @@ if (!process.env.SWAPS_XYZ_KEY) {
   process.exit(1);
 }
 
-// ─── Discovery-only protocol (no account required for quotes) ─────────────────
-
-const protocol = new MoonPayTradeSwidgeProtocol(undefined, {
+const config = {
   apiKey: process.env.SWAPS_XYZ_KEY,
   baseUrl: process.env.SWAPS_XYZ_BASE_URL,
-});
+};
+
+// ─── Discovery + quote (no account required) ──────────────────────────────────
+
+const protocol = new MoonPayTradeSwidgeProtocol(undefined, config);
 
 console.log('\n── Supported chains (sample) ────────────────────────────────');
 const chains = await protocol.getSupportedChains();
@@ -53,10 +70,10 @@ const ethTokens = await protocol.getSupportedTokens({ fromChain: 1 });
 console.log(`${ethTokens.length} tokens`);
 console.log(ethTokens.slice(0, 3).map((t) => `  ${t.token} ${t.symbol}`).join('\n'));
 
-// Use USDT on Ethereum → USDC on Base as the example pair
-const fromToken = '1:0xdAC17F958D2ee523a2206206994597C13D831ec7';  // USDT on Ethereum
-const toToken   = '8453:0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913'; // USDC on Base
-const fromTokenAmount = 10_000_000n; // 10 USDT (6 decimals)
+// USDC on Ethereum → USDC on Base as the example pair
+const fromToken = '1:0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48';   // USDC on Ethereum
+const toToken = '8453:0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';  // USDC on Base
+const fromTokenAmount = 10_000_000n; // 10 USDC (6 decimals)
 
 console.log(`\n── Quote: ${fromToken} → ${toToken} ─────────────────────────`);
 const quote = await protocol.quoteSwidge({ fromToken, toToken, fromTokenAmount });
@@ -66,41 +83,48 @@ console.log(`  toMin:      ${quote.toTokenAmountMin}`);
 console.log(`  fees:       [${quote.fees.map((f) => `${f.type}=${f.amount}`).join(', ')}]`);
 console.log(`  duration:   ${quote.estimatedDuration}s`);
 
-// ─── E2E: swidge + poll status (requires TEST_WALLET_ADDRESS) ─────────────────
+// ─── Execute + poll (requires a funded wallet — MOVES REAL FUNDS) ───────────────
 
-if (!process.env.TEST_WALLET_ADDRESS) {
-  console.log('\n── Skipping swidge (set TEST_WALLET_ADDRESS to run) ─────────');
+if (!process.env.TEST_PRIVATE_KEY || !process.env.TEST_RPC_URL) {
+  console.log('\n── Skipping swidge (set TEST_PRIVATE_KEY + TEST_RPC_URL to run) ──');
   process.exit(0);
 }
 
-// Minimal account — provides address only; sendTransaction not called in deposit flow
-const account = {
-  getAddress: async () => process.env.TEST_WALLET_ADDRESS,
-  sendTransaction: async () => { throw new Error('not required for deposit-based swaps'); },
-};
-
-const e2eProtocol = new MoonPayTradeSwidgeProtocol(account, {
-  apiKey: process.env.SWAPS_XYZ_KEY,
-  baseUrl: process.env.SWAPS_XYZ_BASE_URL,
+// Concrete, writable account. Construct the account that matches your source chain;
+// gasless variants (ERC-4337, Tron Gasfree, Solana Gasless) sponsor the deposit
+// automatically once constructed with their policy — no change to the calls below.
+//
+//   import WalletAccountEvmErc4337 from '@tetherto/wdk-wallet-evm-erc-4337';
+//   const account = new WalletAccountEvmErc4337(seed, "0'/0/0", {
+//     provider: process.env.TEST_RPC_URL,
+//     bundlerUrl: process.env.BUNDLER_URL,
+//     sponsorshipPolicy: { /* ... */ },   // ← makes the deposit gasless
+//   });
+const { WalletAccountEvm } = await import('@tetherto/wdk-wallet-evm');
+const account = WalletAccountEvm.fromPrivateKey(process.env.TEST_PRIVATE_KEY, {
+  provider: process.env.TEST_RPC_URL,
 });
 
-console.log(`\n── Swidge (sender: ${process.env.TEST_WALLET_ADDRESS.slice(0, 10)}…) ────────────────────`);
-const result = await e2eProtocol.swidge({ fromToken, toToken, fromTokenAmount });
+const executor = new MoonPayTradeSwidgeProtocol(account, config);
+
+console.log(`\n── Swidge (sender: ${(await account.getAddress()).slice(0, 10)}…) ──────`);
+const result = await executor.swidge({ fromToken, toToken, fromTokenAmount });
 console.log(`  swapId:     ${result.id}`);
+console.log(`  sourceTx:   ${result.hash}`); // on-chain deposit transaction hash
 console.log(`  fromAmount: ${result.fromTokenAmount}`);
 console.log(`  toAmount:   ${result.toTokenAmount}`);
 
 console.log('\n── Polling getSwidgeStatus ───────────────────────────────────');
-let statusResult;
-for (let i = 1; i <= 5; i++) {
+const TERMINAL = ['completed', 'failed', 'refunded', 'cancelled', 'expired', 'partial'];
+let status;
+for (let i = 1; i <= 10; i++) {
+  await new Promise((r) => setTimeout(r, 5000));
   try {
-    statusResult = await e2eProtocol.getSwidgeStatus(result.id);
-    break;
+    status = await executor.getSwidgeStatus(result.id);
+    console.log(`  (${i}) ${status.status}`);
+    if (TERMINAL.includes(status.status)) break;
   } catch {
-    if (i < 5) {
-      console.log(`  not ready yet, retrying in 3s... (${i}/5)`);
-      await new Promise((r) => setTimeout(r, 3000));
-    }
+    console.log(`  (${i}) not indexed yet, retrying…`);
   }
 }
-console.log(`  status: ${statusResult?.status ?? 'unavailable after 5 retries'}`);
+console.log(`  final: ${status?.status ?? 'unavailable'}`);

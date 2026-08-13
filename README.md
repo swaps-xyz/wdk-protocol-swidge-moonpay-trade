@@ -32,7 +32,7 @@ const quote = await protocol.quoteSwidge({
   fromTokenAmount: 10_000_000n, // 10 USDT (6 decimals)
 });
 
-// Execute (requires full IWalletAccount)
+// Execute — submits the source deposit on-chain (requires a writable concrete account)
 const result = await protocol.swidge({ /* same options */ });
 
 // Poll status
@@ -41,9 +41,48 @@ const status = await protocol.getSwidgeStatus(result.id);
 
 See [`examples/e2e.mjs`](examples/e2e.mjs) for a complete runnable example.
 
+## Wallet accounts
+
+`swidge()` submits the source-token deposit on-chain, so it requires a full, **writable concrete**
+WDK wallet account. Pass one of:
+
+| Account | Package | Notes |
+| --- | --- | --- |
+| `WalletAccountEvm` | `@tetherto/wdk-wallet-evm` | EVM EOA |
+| `WalletAccountEvmErc4337` | `@tetherto/wdk-wallet-evm-erc-4337` | Smart account; **gasless** when constructed with a paymaster/sponsorship policy |
+| `WalletAccountTron` | `@tetherto/wdk-wallet-tron` | |
+| `WalletAccountTronGasfree` | `@tetherto/wdk-wallet-tron-gasfree` | **Gasless** relayed TRC-20 |
+| `WalletAccountBtc` | `@tetherto/wdk-wallet-btc` | Native BTC only |
+| `WalletAccountTon` | `@tetherto/wdk-wallet-ton` | Deposit memo carried in the tx `body` |
+| `WalletAccountSolana` | `@tetherto/wdk-wallet-solana` | |
+| `WalletAccountSolanaGasless` | `@tetherto/wdk-wallet-solana-gasless` | **Gasless** via paymaster |
+
+Gasless behaviour is a property of the account: construct the ERC-4337 / Tron Gasfree / Solana
+Gasless account with its sponsorship/relay policy and deposits are sponsored automatically — this
+module passes no gasless parameters. A read-only account (or `undefined`) enables
+quote/status/discovery only; calling `swidge()` throws `AccountRequiredError`.
+
 ## Token identifiers
 
-Tokens are identified as `"<chainId>:<tokenAddress>"`. Use `getSupportedTokens()` to discover valid identifiers:
+Two forms are accepted for `fromToken` / `toToken`:
+
+- **Plain address** (standard convention): pass the bare token address and supply the chain via
+  `fromChain` for the source and `toChain` for the destination. `toChain` defaults to the source
+  chain, so a same-chain swap only needs `fromChain`:
+
+  ```js
+  await protocol.quoteSwidge({
+    fromToken: '0xA0b8...', // USDC
+    toToken: '0x0000000000000000000000000000000000000000', // native
+    fromChain: 8453, // Base; toChain defaults to fromChain
+    fromTokenAmount: 500000n,
+  });
+  ```
+
+- **`"<chainId>:<address>"`** (opt-in convenience): the chain is embedded and takes precedence over
+  `fromChain` / `toChain`.
+
+Use `getSupportedTokens()` to discover valid identifiers:
 
 ```js
 const tokens = await protocol.getSupportedTokens({ fromChain: 1 });
@@ -79,15 +118,23 @@ const tokens = await protocol.getSupportedTokens({ fromChain: 1 });
 | `applicationFee` + `protocolFee` | `protocol` | MoonPay spread + underlying protocol fee (both summed) |
 | `bridgeFee` | `network` | Gas / bridge infrastructure cost |
 
+Each `SwidgeFee.token` is the plain contract address (the chain is carried separately by
+`SwidgeFee.chain`); the deposit-submission gas fee (see below) is denominated in the source
+chain's native token.
+
 ## Error types
 
 | Class | Thrown when |
 |---|---|
-| `AccountRequiredError` | `swidge()` called without a full `IWalletAccount` |
+| `AccountRequiredError` | `swidge()` called without a writable concrete WDK wallet account (read-only / absent / unrecognised) |
+| `UnsupportedDepositError` | Deposit requires a memo/tag the chosen account/path cannot attach (token deposit, or memo on a non-memo VM); `.depositAddress` available |
+| `UnauthorizedDepositAmountError` | Exact-in: API-returned source amount exceeds the user-authorised `fromTokenAmount`; `.authorized`, `.actual` available |
+| `MinAmountOutNotMetError` | The fresh quote's guaranteed output is below `options.minAmountOut`; `.minAmountOut`, `.guaranteedAmountOut` available |
 | `FeeLimitExceededError` | Fee guard (`maxProtocolFeeBps` / `maxNetworkFeeBps`) exceeded; `.feeType`, `.actualBps`, `.limitBps` available |
 | `ProviderApiError` | SwapsXYZ API returns a non-2xx response; `.endpoint`, `.status`, `.responseBody` available |
 | `UnknownStatusError` | `getSwidgeStatus()` receives an unrecognised status string; `.rawStatus` available |
-| `InvalidTokenIdError` | Token identifier is not in `"<chainId>:<address>"` format; `.tokenId` available |
+| `InvalidTokenIdError` | A `"<chainId>:<address>"` token identifier is malformed; `.tokenId` available |
+| `MissingChainError` | A plain-address token has no resolvable chain (no `fromChain`/`toChain`); `.token` available |
 
 ## Supported chains and tokens
 

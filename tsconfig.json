@@ -10,9 +10,10 @@
     "strict": true,
     "isolatedModules": true,
     "noEmit": true,
+    "skipLibCheck": true,
     "esModuleInterop": true,
     "forceConsistentCasingInFileNames": true
   },
-  "include": ["src"],
-  "exclude": ["dist", "node_modules", "src/**/*.spec.ts", "src/**/*.test.ts"]
+  "include": ["index.ts", "bare.ts", "src", "tests"],
+  "exclude": ["dist", "node_modules"]
 }

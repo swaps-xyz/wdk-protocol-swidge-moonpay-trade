@@ -1,12 +1,13 @@
 {
   "name": "@moonpay/wdk-protocol-swidge-moonpay-trade",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "WDK Swidge protocol implementation for MoonPay Trade",
   "license": "Apache-2.0",
   "type": "module",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
+      "bare": "./dist/bare.mjs",
       "default": "./dist/index.mjs"
     }
   },
@@ -37,17 +38,63 @@
     "dev": "tsup --watch",
     "check-types": "tsc --noEmit",
     "test": "vitest run",
+    "test:bare": "bare examples/bare-smoke.mjs",
     "test:coverage": "vitest run --coverage",
     "test:watch": "vitest"
   },
   "dependencies": {
-    
-    "@tetherto/wdk-wallet": "1.0.0-beta.13",
-    "viem": "2.54.6"
+    "@tetherto/wdk-wallet": "1.0.0-beta.16",
+    "bare-node-runtime": "^1.5.0",
+    "bignumber.js": "^11.1.5"
+  },
+  "peerDependencies": {
+    "@tetherto/wdk-wallet-btc": ">=1.0.0-beta.5",
+    "@tetherto/wdk-wallet-evm": ">=1.0.0-beta.8",
+    "@tetherto/wdk-wallet-evm-erc-4337": ">=1.0.0-beta.5",
+    "@tetherto/wdk-wallet-solana": ">=1.0.0-beta.5",
+    "@tetherto/wdk-wallet-solana-gasless": ">=1.0.0-beta.1",
+    "@tetherto/wdk-wallet-ton": ">=1.0.0-beta.5",
+    "@tetherto/wdk-wallet-tron": ">=1.0.0-beta.5",
+    "@tetherto/wdk-wallet-tron-gasfree": ">=1.0.0-beta.1"
+  },
+  "peerDependenciesMeta": {
+    "@tetherto/wdk-wallet-evm": {
+      "optional": true
+    },
+    "@tetherto/wdk-wallet-evm-erc-4337": {
+      "optional": true
+    },
+    "@tetherto/wdk-wallet-tron": {
+      "optional": true
+    },
+    "@tetherto/wdk-wallet-tron-gasfree": {
+      "optional": true
+    },
+    "@tetherto/wdk-wallet-btc": {
+      "optional": true
+    },
+    "@tetherto/wdk-wallet-ton": {
+      "optional": true
+    },
+    "@tetherto/wdk-wallet-solana": {
+      "optional": true
+    },
+    "@tetherto/wdk-wallet-solana-gasless": {
+      "optional": true
+    }
   },
   "devDependencies": {
+    "@tetherto/wdk-wallet-btc": "^1.0.0-beta.11",
+    "@tetherto/wdk-wallet-evm": "^1.0.0-beta.15",
+    "@tetherto/wdk-wallet-evm-erc-4337": "^1.0.0-beta.12",
+    "@tetherto/wdk-wallet-solana": "^1.0.0-beta.12",
+    "@tetherto/wdk-wallet-solana-gasless": "^1.0.0-beta.1",
+    "@tetherto/wdk-wallet-ton": "^1.0.0-beta.11",
+    "@tetherto/wdk-wallet-tron": "^1.0.0-beta.9",
+    "@tetherto/wdk-wallet-tron-gasfree": "^1.0.0-beta.8",
     "@types/node": "24.13.3",
     "@vitest/coverage-v8": "4.1.10",
+    "bare": "1.31.0",
     "tsup": "8.5.1",
     "typescript": "5.9.3",
     "vitest": "4.1.10"
