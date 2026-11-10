@@ -21,6 +21,7 @@ export {
   MinAmountOutNotMetError,
   MissingChainError,
   ProviderApiError,
+  ProviderTimeoutError,
   UnauthorizedDepositAmountError,
   UnknownStatusError,
   UnsupportedDepositError,

@@ -6,6 +6,7 @@ import {
   MinAmountOutNotMetError,
   MissingChainError,
   ProviderApiError,
+  ProviderTimeoutError,
   UnauthorizedDepositAmountError,
   UnknownStatusError,
   UnsupportedDepositError,
@@ -606,6 +607,89 @@ describe('swidge', () => {
     expect(body.refundAddress).toBe('0xRefund');
   });
 
+  it('sends slippage to postSwap in basis points while postQuote keeps the fraction', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(mockFullAccount as never, CONFIG);
+    await proto.swidge({
+      fromToken: FROM_TOKEN,
+      toToken: TO_TOKEN,
+      fromTokenAmount: 1000000n,
+      slippage: 0.01,
+    });
+    const bodyOf = (path: string) => {
+      const call = (fetch as ReturnType<typeof vi.fn>).mock.calls.find(
+        (c: unknown[]) => new URL(c[0] as string).pathname === path
+      );
+      return JSON.parse(call?.[1].body);
+    };
+    expect(bodyOf('/api/postQuote').slippage).toBe(0.01);
+    expect(bodyOf('/api/postSwap').slippage).toBe(100);
+  });
+
+  it('defaults postSwap slippage to 50 bps', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(mockFullAccount as never, CONFIG);
+    await proto.swidge({ fromToken: FROM_TOKEN, toToken: TO_TOKEN, fromTokenAmount: 1000000n });
+    const call = (fetch as ReturnType<typeof vi.fn>).mock.calls.find(
+      (c: unknown[]) => new URL(c[0] as string).pathname === '/api/postSwap'
+    );
+    expect(JSON.parse(call?.[1].body).slippage).toBe(50);
+  });
+
+  it('reports the fees postSwap returns, not the postQuote ones', async () => {
+    vi.stubGlobal(
+      'fetch',
+      mockFetch({
+        '/api/getTokenList:chain': mockTokenListResponse,
+        '/api/postQuote': mockPostQuoteResponse, // bridgeFee 0.0005
+        '/api/postSwap': { ...mockPostSwapResponse, bridgeFee: '0.0007' },
+      })
+    );
+    const proto = new MoonPayTradeSwidgeProtocol(mockFullAccount as never, CONFIG);
+    const result = await proto.swidge({
+      fromToken: FROM_TOKEN,
+      toToken: TO_TOKEN,
+      fromTokenAmount: 1000000n,
+    });
+    const bridgeFee = result.fees.find((f) => f.type === 'network' && f.token === FROM_TOKEN_ADDRESS);
+    expect(bridgeFee?.amount).toStrictEqual(700n);
+  });
+
+  it('rejects a malformed postSwap fee before submitting the deposit', async () => {
+    vi.stubGlobal(
+      'fetch',
+      mockFetch({
+        '/api/getTokenList:chain': mockTokenListResponse,
+        '/api/postQuote': mockPostQuoteResponse,
+        '/api/postSwap': { ...mockPostSwapResponse, bridgeFee: 'oops' },
+      })
+    );
+    const account = new WalletAccountEvm();
+    const proto = new MoonPayTradeSwidgeProtocol(account as never, CONFIG);
+    await expect(
+      proto.swidge({ fromToken: FROM_TOKEN, toToken: TO_TOKEN, fromTokenAmount: 1000000n })
+    ).rejects.toThrow('Invalid decimal amount');
+    expect(account.transfer).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the chain standard decimals for a token missing from the token list', async () => {
+    const proto = new MoonPayTradeSwidgeProtocol(mockFullAccount as never, CONFIG);
+    // Tron standard is 6 decimals: 1_500_000 base units = "1.5"
+    await proto.swidge({
+      fromToken: '728126428:TUnlistedTronToken',
+      toToken: TO_TOKEN,
+      fromTokenAmount: 1_500_000n,
+    });
+    // EVM standard is 18 decimals: 1.5e18 base units = "1.5"
+    await proto.swidge({
+      fromToken: '1:0x00000000000000000000000000000000000000aa',
+      toToken: TO_TOKEN,
+      fromTokenAmount: 1_500_000_000_000_000_000n,
+    });
+    const amounts = (fetch as ReturnType<typeof vi.fn>).mock.calls
+      .filter((c: unknown[]) => new URL(c[0] as string).pathname === '/api/postQuote')
+      .map((c: unknown[]) => JSON.parse((c[1] as { body: string }).body).amount);
+    expect(amounts).toStrictEqual(['1.5', '1.5']);
+  });
+
   it('fetches token decimals from getTokenList for amount conversion', async () => {
     const proto = new MoonPayTradeSwidgeProtocol(mockFullAccount as never, CONFIG);
     await proto.swidge({ fromToken: FROM_TOKEN, toToken: TO_TOKEN, fromTokenAmount: 1000000n });
@@ -628,6 +712,37 @@ describe('swidge', () => {
     );
     const body = JSON.parse(postQuoteCall?.[1].body);
     expect(body.amount).toBe('1'); // 10^18 base units ÷ 10^18 = "1"
+  });
+});
+
+// ─── request timeout ──────────────────────────────────────────────────────────
+
+describe('request timeout', () => {
+  it('aborts a hung request with ProviderTimeoutError after timeoutMs', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(
+        (_url: string, init: RequestInit) =>
+          new Promise((_resolve, reject) => {
+            init.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+          })
+      )
+    );
+    const proto = new MoonPayTradeSwidgeProtocol(undefined, { ...CONFIG, timeoutMs: 20 });
+    const err = await proto.getSwidgeStatus('swap-xyz').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ProviderTimeoutError);
+    expect((err as ProviderTimeoutError).timeoutMs).toBe(20);
+  });
+
+  it('sends an abort signal by default and none when timeoutMs is 0', async () => {
+    const withTimeout = new MoonPayTradeSwidgeProtocol(undefined, CONFIG);
+    await withTimeout.getSwidgeStatus('swap-xyz');
+    const noTimeout = new MoonPayTradeSwidgeProtocol(undefined, { ...CONFIG, timeoutMs: 0 });
+    await noTimeout.getSwidgeStatus('swap-xyz');
+    const [first, second] = (fetch as ReturnType<typeof vi.fn>).mock.calls;
+    // The signal is always present; with timeoutMs 0 it just never fires.
+    expect(first[1].signal).toBeInstanceOf(AbortSignal);
+    expect(second[1].signal.aborted).toBe(false);
   });
 });
 

@@ -56,6 +56,19 @@ export function parseDecimalFeeToBaseUnits(decimalAmount: string, decimals: numb
   );
 }
 
+// Native-coin decimals of the non-EVM chains; every other chain is EVM-style (18).
+const NON_EVM_STANDARD_DECIMALS: Record<number, number> = {
+  999000313: 8, // Bitcoin
+  728126428: 6, // Tron
+  999000337: 9, // TON
+  1399811149: 9, // Solana
+};
+
+/** Standard decimals for a chain's tokens, used only when a token is missing from the token list. */
+export function standardDecimals(chainId: number): number {
+  return NON_EVM_STANDARD_DECIMALS[chainId] ?? 18;
+}
+
 // Token identifier format used by this module: "<chainId>:<tokenAddress>"
 // e.g. "1:0xdAC17F958D2ee523a2206206994597C13D831ec7" for USDT on Ethereum mainnet
 

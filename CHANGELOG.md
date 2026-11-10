@@ -7,7 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `swidge()` sends `slippage` to `POST /api/postSwap` in integer basis points. It previously sent the postQuote fraction (`0.005`), which postSwap read as ~0 bps; Flashnet rejects anything below 10 bps, so routes served only by Flashnet (e.g. BTC to Plasma USDT0) failed with `NO_AVAILABLE_ROUTE`.
+- `swidge()` result fees now come from the `postSwap` response (the fees actually charged) instead of `postQuote`, which reports `bridgeFee: 0` on alt-vm routes. They are parsed before the deposit is submitted.
+
+### Added
+- `timeoutMs` config option (default 30 s, `0` disables) and `ProviderTimeoutError`: every SwapsXYZ request, including reading the response body, now aborts after the timeout instead of hanging.
+- README section documenting amounts, slippage, the returned `hash` on ERC-4337 accounts, the decimals fallback, and retry guidance.
+
 ### Changed
+- `@tetherto/wdk-wallet` moved from an exact `1.0.0-beta.16` dependency to a `^1.0.0-beta.16` peer dependency (still pinned as a dev dependency), so consumers can run a newer compatible beta (e.g. beta.19) without a duplicate nested copy.
+- Tokens missing from the provider token list now fall back to the chain's standard decimals (Bitcoin 8, Tron 6, TON 9, Solana 9, otherwise 18) instead of always 18.
 - Dropped the `viem` dependency: base-unit/decimal conversions now use `bignumber.js` (dependency-free, pure JS), so the module carries no `node:crypto` transitive import (via `@noble/hashes`) that Bare cannot resolve.
 - `SwidgeFee.token` (in both `quoteSwidge` and `swidge` results) is now the plain contract address; the chain is already carried by `SwidgeFee.chain`, so the `"<chainId>:<address>"` prefix was redundant.
 - `examples/e2e.mjs` now imports the built `dist/index.mjs` dynamically and exits with a clear message if `npm run build` was not run first (previously imported the wrong, unbuilt `dist/index.js` path).

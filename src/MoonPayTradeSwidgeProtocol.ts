@@ -16,6 +16,7 @@
 import {
   formatBaseUnitsToDecimal,
   parseDecimalFeeToBaseUnits,
+  standardDecimals,
 } from './mappers.js';
 // Concrete WDK wallet accounts, imported as types only (packages are optional peerDependencies).
 import type { WalletAccountBtc, WalletAccountReadOnlyBtc } from '@tetherto/wdk-wallet-btc';
@@ -59,6 +60,7 @@ import {
   FeeLimitExceededError,
   MinAmountOutNotMetError,
   ProviderApiError,
+  ProviderTimeoutError,
   UnauthorizedDepositAmountError,
   UnsupportedDepositError,
 } from './errors.js';
@@ -115,8 +117,8 @@ export type SwidgeReadOnlyAccount =
 
 const DEFAULT_BASE_URL = 'https://api-v2.swaps.xyz';
 const DEFAULT_SLIPPAGE = 0.005; // 50 bps
-const DEFAULT_DECIMALS = 18; // fallback for unknown tokens
 const DEFAULT_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const DEFAULT_TIMEOUT_MS = 30_000;
 
 /** Configuration passed to the MoonPayTradeSwidgeProtocol constructor. */
 export interface MoonPayTradeConfig {
@@ -143,6 +145,12 @@ export interface MoonPayTradeConfig {
    * @default 600000 (10 minutes)
    */
   cacheTtlMs?: number;
+  /**
+   * Per-request timeout in milliseconds for every SwapsXYZ call (covers reading the response body).
+   * Set to 0 to disable.
+   * @default 30000 (30 seconds)
+   */
+  timeoutMs?: number;
 }
 
 /**
@@ -180,6 +188,7 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
   readonly #maxProtocolFeeBps: bigint | undefined;
   readonly #maxNetworkFeeBps: bigint | undefined;
   readonly #cacheTtlMs: number;
+  readonly #timeoutMs: number;
   // Per-instance token/chain list caches (keyed by chainId / a fixed chains key). Concurrent
   // requests on a cold cache may double-fetch; add a mutex if that ever matters.
   readonly #tokenCache = new Map<number, { data: GetTokenListItem[]; exp: number }>();
@@ -215,6 +224,7 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
     this.#maxNetworkFeeBps =
       config.maxNetworkFeeBps !== undefined ? BigInt(config.maxNetworkFeeBps) : undefined;
     this.#cacheTtlMs = config.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
+    this.#timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   }
 
   /** Clear this instance's token/chain caches. Useful in tests or to force a refresh. */
@@ -223,33 +233,37 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
     this.#chainCache.clear();
   }
 
-  async #get<T>(path: string, params: Record<string, string>): Promise<T> {
-    const url = new URL(path, this.#baseUrl);
-    for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
-    const res = await fetch(url.toString(), {
-      headers: { 'x-api-key': this.#apiKey },
-    });
-    if (!res.ok) {
-      const body = await res.text().catch(() => '');
-      throw new ProviderApiError(path, res.status, body);
+  /** fetch + parse JSON, aborting the whole exchange (including the body read) after `timeoutMs`. */
+  async #request<T>(path: string, url: string, init: RequestInit): Promise<T> {
+    const controller = new AbortController();
+    const timer = this.#timeoutMs > 0 ? setTimeout(() => controller.abort(), this.#timeoutMs) : undefined;
+    try {
+      const res = await fetch(url, { ...init, signal: controller.signal });
+      if (!res.ok) {
+        const body = await res.text().catch(() => '');
+        throw new ProviderApiError(path, res.status, body);
+      }
+      return (await res.json()) as T;
+    } catch (err) {
+      if (controller.signal.aborted) throw new ProviderTimeoutError(path, this.#timeoutMs);
+      throw err;
+    } finally {
+      clearTimeout(timer);
     }
-    return res.json() as Promise<T>;
   }
 
-  async #post<T>(path: string, body: unknown): Promise<T> {
-    const res = await fetch(`${this.#baseUrl}${path}`, {
+  #get<T>(path: string, params: Record<string, string>): Promise<T> {
+    const url = new URL(path, this.#baseUrl);
+    for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
+    return this.#request<T>(path, url.toString(), { headers: { 'x-api-key': this.#apiKey } });
+  }
+
+  #post<T>(path: string, body: unknown): Promise<T> {
+    return this.#request<T>(path, `${this.#baseUrl}${path}`, {
       method: 'POST',
-      headers: {
-        'x-api-key': this.#apiKey,
-        'Content-Type': 'application/json',
-      },
+      headers: { 'x-api-key': this.#apiKey, 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
-    if (!res.ok) {
-      const text = await res.text().catch(() => '');
-      throw new ProviderApiError(path, res.status, text);
-    }
-    return res.json() as Promise<T>;
   }
 
   async #getTokenList(chainId: number): Promise<GetTokenListItem[]> {
@@ -266,7 +280,8 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
 
   /**
    * Returns the decimals and native flag for a token on a given chain.
-   * Falls back to 18 decimals / non-native if the token is not found.
+   * Falls back to the chain's standard decimals (see `standardDecimals`) / non-native if the token
+   * is not found.
    */
   async #fetchTokenInfo(
     chainId: number,
@@ -275,12 +290,12 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
     const tokens = await this.#getTokenList(chainId);
     const normalizedAddress = address.toLowerCase();
     const token = tokens.find((t) => t.address.toLowerCase() === normalizedAddress);
-    return { decimals: token?.decimals ?? DEFAULT_DECIMALS, isNative: token?.isNative ?? false };
+    return { decimals: token?.decimals ?? standardDecimals(chainId), isNative: token?.isNative ?? false };
   }
 
   /**
    * Returns the decimal precision for a token on a given chain.
-   * Falls back to 18 decimals if the token is not found.
+   * Falls back to the chain's standard decimals if the token is not found.
    */
   async #fetchTokenDecimals(chainId: number, address: string): Promise<number> {
     return (await this.#fetchTokenInfo(chainId, address)).decimals;
@@ -364,7 +379,11 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
     };
   }
 
-  /** POST /api/postSwap to create the swap and obtain the deposit address. */
+  /**
+   * POST /api/postSwap to create the swap and obtain the deposit address. `slippage` is a fraction
+   * (0.005 = 0.5%) like postQuote's, but postSwap takes integer basis points, so convert: sending
+   * the fraction as-is reads as ~0 bps, which Flashnet rejects (minimum 10 bps).
+   */
   async #createSwap(params: {
     quoteId: string;
     senderAddress: string;
@@ -377,7 +396,7 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
       senderAddress: params.senderAddress,
       receiverAddress: params.recipient,
       ...(params.refundAddress ? { refundAddress: params.refundAddress } : {}),
-      slippage: params.slippage,
+      slippage: Math.round(params.slippage * 10000),
     });
   }
 
@@ -594,6 +613,14 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
       slippage,
       refundAddress: options.refundAddress,
     });
+    // postSwap re-prices the fees (e.g. alt-vm routes quote bridgeFee 0, then report the real one),
+    // so report those. Parsed before the deposit so a malformed value cannot throw after funds move.
+    const settled: ParsedQuoteAmounts = {
+      ...amounts,
+      applicationFee: parseDecimalFeeToBaseUnits(swap.applicationFee, fromDecimals),
+      protocolFee: parseDecimalFeeToBaseUnits(swap.protocolFee, fromDecimals),
+      bridgeFee: parseDecimalFeeToBaseUnits(swap.bridgeFee, fromDecimals),
+    };
     const { hash, fee } = await this.#submitDeposit({
       account,
       kind,
@@ -602,7 +629,7 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
       amount: amounts.amount,
       deposit: swap,
     });
-    return toSwidgeResult(swap, route.srcChainId, route.srcToken, amounts, hash, fee);
+    return toSwidgeResult(swap, route.srcChainId, route.srcToken, settled, hash, fee);
   }
 
   /**

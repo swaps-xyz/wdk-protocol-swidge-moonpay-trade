@@ -111,6 +111,17 @@ export class MissingChainError extends Error {
   }
 }
 
+/** Thrown when a provider API request does not complete within `timeoutMs`. */
+export class ProviderTimeoutError extends Error {
+  override readonly name = 'ProviderTimeoutError';
+  constructor(
+    public readonly endpoint: string,
+    public readonly timeoutMs: number
+  ) {
+    super(`SwapsXYZ ${endpoint} timed out after ${timeoutMs}ms`);
+  }
+}
+
 /** Thrown when the provider API returns a non-2xx response. */
 export class ProviderApiError extends Error {
   override readonly name = 'ProviderApiError';
