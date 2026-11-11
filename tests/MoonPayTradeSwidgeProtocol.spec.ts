@@ -661,6 +661,52 @@ describe('swidge', () => {
     expect(bridgeFee?.amount).toStrictEqual(700n);
   });
 
+  it('enforces the fee guards on the postSwap fees before submitting the deposit', async () => {
+    vi.stubGlobal(
+      'fetch',
+      mockFetch({
+        '/api/getTokenList:chain': mockTokenListResponse,
+        '/api/postQuote': { ...mockPostQuoteResponse, bridgeFee: '0' }, // quote shows no network fee
+        '/api/postSwap': { ...mockPostSwapResponse, bridgeFee: '0.0007' }, // 7 bps once re-priced
+      })
+    );
+    const account = new WalletAccountEvm();
+    const proto = new MoonPayTradeSwidgeProtocol(account as never, {
+      ...CONFIG,
+      maxNetworkFeeBps: 5,
+    });
+
+    const err = await proto
+      .swidge({ fromToken: FROM_TOKEN, toToken: TO_TOKEN, fromTokenAmount: 1000000n })
+      .catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(FeeLimitExceededError);
+    expect((err as FeeLimitExceededError).feeType).toBe('network');
+    expect((err as FeeLimitExceededError).actualBps).toBe(7n);
+    expect(account.transfer).not.toHaveBeenCalled();
+  });
+
+  it('enforces the protocol fee guard on the postSwap fees too', async () => {
+    vi.stubGlobal(
+      'fetch',
+      mockFetch({
+        '/api/getTokenList:chain': mockTokenListResponse,
+        '/api/postQuote': mockPostQuoteResponse, // applicationFee 30 bps
+        '/api/postSwap': { ...mockPostSwapResponse, applicationFee: '0.01' }, // 100 bps once re-priced
+      })
+    );
+    const account = new WalletAccountEvm();
+    const proto = new MoonPayTradeSwidgeProtocol(account as never, CONFIG);
+
+    await expect(
+      proto.swidge(
+        { fromToken: FROM_TOKEN, toToken: TO_TOKEN, fromTokenAmount: 1000000n },
+        { maxProtocolFeeBps: 50 }
+      )
+    ).rejects.toBeInstanceOf(FeeLimitExceededError);
+    expect(account.transfer).not.toHaveBeenCalled();
+  });
+
   it('rejects a malformed postSwap fee before submitting the deposit', async () => {
     vi.stubGlobal(
       'fetch',

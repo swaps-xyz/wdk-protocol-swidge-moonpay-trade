@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - `swidge()` sends `slippage` to `POST /api/postSwap` in integer basis points. It previously sent the postQuote fraction (`0.005`), which postSwap read as ~0 bps; Flashnet rejects anything below 10 bps, so routes served only by Flashnet (e.g. BTC to Plasma USDT0) failed with `NO_AVAILABLE_ROUTE`.
-- `swidge()` result fees now come from the `postSwap` response (the fees actually charged) instead of `postQuote`, which reports `bridgeFee: 0` on alt-vm routes. They are parsed before the deposit is submitted.
+- `swidge()` result fees now come from the `postSwap` response (the fees actually charged) instead of `postQuote`, which reports `bridgeFee: 0` on alt-vm routes. They are parsed, and checked against `maxProtocolFeeBps` / `maxNetworkFeeBps`, before the deposit is submitted.
 
 ### Added
 - `accountConfig` per-call option on `swidge()` / `quoteSwidge()`, forwarded as the second argument of the account's `transfer` / `sendTransaction` and gas quotes (e.g. `{ paymasterToken: { address } }` on ERC-4337). A paymaster token is reflected as the token of the `deposit submission gas` fee.

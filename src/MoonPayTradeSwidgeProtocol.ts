@@ -793,6 +793,9 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
       protocolFee: parseDecimalFeeToBaseUnits(swap.protocolFee, fromDecimals),
       bridgeFee: parseDecimalFeeToBaseUnits(swap.bridgeFee, fromDecimals),
     };
+    // The fee guards ran on the quote; postSwap can report higher fees, so enforce them again before
+    // any funds move. The swap is already created at this point and simply expires unfunded.
+    this.#assertFeeLimits(settled, exactIn ? BigInt(rawAmount) : amounts.amount, config);
     const { hash: submittedHash, fee } = await this.#submitDeposit({
       account,
       kind,

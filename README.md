@@ -157,7 +157,9 @@ a paymaster token pays the gas, the `deposit submission gas` fee is denominated 
 
 `swidge()` reports the fees returned by `postSwap`, which can differ from the `postQuote` fees (for
 example, some routes quote `bridgeFee` as `0` and report the real value only at `postSwap`).
-`quoteSwidge()` reports the `getQuote` fees.
+`quoteSwidge()` reports the `getQuote` fees. The fee guards are checked against the `postQuote` fees and
+again against the `postSwap` fees; if the second check fails the swap has already been created and
+simply expires unfunded, since no deposit is sent.
 
 Each `SwidgeFee.token` is the plain contract address (the chain is carried separately by
 `SwidgeFee.chain`); the deposit-submission gas fee (see below) is denominated in the source
