@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `swidge()` result fees now come from the `postSwap` response (the fees actually charged) instead of `postQuote`, which reports `bridgeFee: 0` on alt-vm routes. They are parsed before the deposit is submitted.
 
 ### Added
+- `accountConfig` per-call option on `swidge()` / `quoteSwidge()`, forwarded as the second argument of the account's `transfer` / `sendTransaction` and gas quotes (e.g. `{ paymasterToken: { address } }` on ERC-4337). A paymaster token is reflected as the token of the `deposit submission gas` fee.
+- `ProviderApiError.code`: the provider error code (e.g. `NO_AVAILABLE_ROUTE`) parsed from the response body and appended to the message.
+- `swidge()` checks the source balance before creating the swap and throws `InsufficientBalanceError` (skipped if the balance cannot be read; gas is not included).
+- ERC-4337: `swidge()` waits for the deposit user operation (up to `userOperationTimeoutMs`, default 60 s) and returns the real transaction hash instead of the user-operation hash, falling back to the user-operation hash on timeout. A mined-but-reverted operation throws `DepositFailedError`.
 - `timeoutMs` config option (default 30 s, `0` disables) and `ProviderTimeoutError`: every SwapsXYZ request, including reading the response body, now aborts after the timeout instead of hanging.
 - README section documenting amounts, slippage, the returned `hash` on ERC-4337 accounts, the decimals fallback, and retry guidance.
 

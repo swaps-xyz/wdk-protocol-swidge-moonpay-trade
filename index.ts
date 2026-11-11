@@ -16,7 +16,9 @@
 export type { ISwidgeProtocol } from '@tetherto/wdk-wallet/protocols';
 export {
   AccountRequiredError,
+  DepositFailedError,
   FeeLimitExceededError,
+  InsufficientBalanceError,
   InvalidTokenIdError,
   MinAmountOutNotMetError,
   MissingChainError,
@@ -28,6 +30,7 @@ export {
 } from './src/errors.js';
 export type {
   MoonPayTradeConfig,
+  MoonPaySwidgeConfig,
   MoonPayTradeSwidgeOptions,
   SwidgeReadOnlyAccount,
   SwidgeWritableAccount,

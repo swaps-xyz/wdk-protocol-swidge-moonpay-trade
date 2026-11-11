@@ -260,15 +260,20 @@ export const NATIVE_TOKEN_ADDRESS = '0x0000000000000000000000000000000000000000'
 
 /**
  * Build the deposit-submission gas fee entry (paid by the wallet account in the source chain's
- * native token, not included in the provider's quoted amounts), or `null` when the gas is zero
- * (e.g. sponsored gasless accounts). The provider `bridgeFee` does not cover this cost.
+ * native token, or in `feeToken` when a paymaster token pays it; not included in the provider's
+ * quoted amounts), or `null` when the gas is zero (e.g. sponsored gasless accounts). The provider
+ * `bridgeFee` does not cover this cost.
  */
-export function nativeGasFee(srcChainId: number, gas: bigint): SwidgeFee | null {
+export function nativeGasFee(
+  srcChainId: number,
+  gas: bigint,
+  feeToken: string = NATIVE_TOKEN_ADDRESS
+): SwidgeFee | null {
   if (gas <= 0n) return null;
   return {
     type: 'network',
     amount: gas,
-    token: NATIVE_TOKEN_ADDRESS,
+    token: feeToken,
     chain: srcChainId,
     included: false,
     description: 'deposit submission gas',
@@ -300,6 +305,7 @@ export interface ParsedQuoteAmounts {
  * @param amounts - The quote amounts, parsed to bigints up front (see {@link ParsedQuoteAmounts}).
  * @param sourceTxHash - On-chain hash of the deposit transfer the wallet just broadcast.
  * @param depositGas - Gas the account paid to submit the deposit; added as a network fee when non-zero.
+ * @param gasFeeToken - Token the gas was paid in (a paymaster token), when not the native coin.
  */
 export function toSwidgeResult(
   swap: PostSwapResponse,
@@ -307,7 +313,8 @@ export function toSwidgeResult(
   srcTokenAddress: string,
   amounts: ParsedQuoteAmounts,
   sourceTxHash: string,
-  depositGas: bigint
+  depositGas: bigint,
+  gasFeeToken?: string
 ): SwidgeResult {
   // Fee token is the plain contract address; the chain is carried by the `chain` field.
   const fees: SwidgeFee[] = [
@@ -323,7 +330,7 @@ export function toSwidgeResult(
     });
   }
   // The deposit-submission gas is not covered by the provider's bridgeFee; surface it.
-  const gasFee = nativeGasFee(srcChainId, depositGas);
+  const gasFee = nativeGasFee(srcChainId, depositGas, gasFeeToken);
   if (gasFee) fees.push(gasFee);
 
   // id is the provider tracking ID (used by getSwidgeStatus); hash/transactions carry the

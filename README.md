@@ -99,6 +99,23 @@ const tokens = await protocol.getSupportedTokens({ fromChain: 1 });
 | `maxNetworkFeeBps` | `number \| bigint` | | — | Reject swidge if network fee exceeds this bps |
 | `cacheTtlMs` | `number` | | `600000` (10 min) | Token/chain list cache TTL. Set `0` to disable. |
 | `timeoutMs` | `number` | | `30000` (30 s) | Per-request timeout for every SwapsXYZ call, including reading the response body. Set `0` to disable. A timeout throws `ProviderTimeoutError`. |
+| `userOperationTimeoutMs` | `number` | | `60000` (60 s) | ERC-4337 only: how long `swidge()` waits for the deposit user operation to be mined so it can return the transaction hash. Set `0` to skip waiting. |
+
+### Per-call options (`swidge` / `quoteSwidge`)
+
+Besides `maxProtocolFeeBps` / `maxNetworkFeeBps`, the second argument accepts `accountConfig`, which
+is forwarded unchanged as the second argument of the account's `transfer` / `sendTransaction` (and of
+the gas quotes used for the `deposit submission gas` fee). Use it to choose the gas token on ERC-4337:
+
+```js
+await protocol.swidge(options, {
+  accountConfig: { paymasterToken: { address: '0xUSDT...' } },
+});
+```
+
+ERC-4337 accounts read `paymasterToken`, `isSponsored`, `useNativeCoins` and the max-fee options, Tron
+Gasfree reads `transferMaxFee`, Solana Gasless its paymaster overrides; other accounts ignore it. When
+a paymaster token pays the gas, the `deposit submission gas` fee is denominated in that token.
 
 ## Swap amounts, slippage and the returned hash
 
@@ -107,10 +124,12 @@ const tokens = await protocol.getSupportedTokens({ fromChain: 1 });
   `postSwap`. Some routes (those filled through the alt-vm exchange providers) do not forward
   slippage to the provider, so `toTokenAmountMin` equals `toTokenAmount` and the minimum is not
   enforced on-chain; use `minAmountOut` for a client-side guard.
-- `SwidgeResult.hash` is whatever the wallet account's `sendTransaction` / `transfer` returns. On
-  `WalletAccountEvmErc4337` accounts that is the **user-operation hash**, not the transaction hash.
-  The on-chain source transaction hash is available from `getSwidgeStatus(id)` as the `source`
-  transaction once it is mined.
+- `SwidgeResult.hash` is the on-chain source-deposit transaction hash. On
+  `WalletAccountEvmErc4337` accounts `transfer` / `sendTransaction` return the **user-operation
+  hash**, so `swidge()` waits (up to `userOperationTimeoutMs`) for the operation to be mined and
+  returns the bundled transaction hash. If it is not mined in time, or the account has no
+  `getUserOperationReceipt`, the user-operation hash is returned instead and a warning is logged; the
+  transaction hash then appears in `getSwidgeStatus(id)` as the `source` transaction once mined.
 - Unknown tokens (not in the provider's token list) use the chain's standard decimals: 8 for
   Bitcoin, 6 for Tron, 9 for TON and Solana, 18 otherwise.
 - Quote and swap calls can fail transiently (for example `NO_AVAILABLE_ROUTE` right after a
@@ -153,7 +172,9 @@ chain's native token.
 | `UnauthorizedDepositAmountError` | Exact-in: API-returned source amount exceeds the user-authorised `fromTokenAmount`; `.authorized`, `.actual` available |
 | `MinAmountOutNotMetError` | The fresh quote's guaranteed output is below `options.minAmountOut`; `.minAmountOut`, `.guaranteedAmountOut` available |
 | `FeeLimitExceededError` | Fee guard (`maxProtocolFeeBps` / `maxNetworkFeeBps`) exceeded; `.feeType`, `.actualBps`, `.limitBps` available |
-| `ProviderApiError` | SwapsXYZ API returns a non-2xx response; `.endpoint`, `.status`, `.responseBody` available (the provider error code, e.g. `NO_AVAILABLE_ROUTE`, is in `.responseBody`) |
+| `ProviderApiError` | SwapsXYZ API returns a non-2xx response; `.endpoint`, `.status`, `.code` (e.g. `NO_AVAILABLE_ROUTE`, when the response carries one; also appended to the message) and `.responseBody` available |
+| `InsufficientBalanceError` | `swidge()`: the account's balance of the source token (or native coin) is below the amount to deposit, checked before the swap is created; `.token`, `.required`, `.available` available. Gas is not included in the check, and it is skipped if the balance cannot be read |
+| `DepositFailedError` | `swidge()` on ERC-4337: the deposit user operation was mined but reverted, so no funds moved; `.swapId`, `.userOpHash`, `.transactionHash` available |
 | `ProviderTimeoutError` | A SwapsXYZ request did not complete within `timeoutMs`; `.endpoint`, `.timeoutMs` available. A timed-out `swidge()` call may already have created the swap, so check before retrying |
 | `UnknownStatusError` | `getSwidgeStatus()` receives an unrecognised status string; `.rawStatus` available |
 | `InvalidTokenIdError` | A `"<chainId>:<address>"` token identifier is malformed; `.tokenId` available |

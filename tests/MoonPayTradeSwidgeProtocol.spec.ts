@@ -5,6 +5,8 @@ import {
   InvalidTokenIdError,
   MinAmountOutNotMetError,
   MissingChainError,
+  DepositFailedError,
+  InsufficientBalanceError,
   ProviderApiError,
   ProviderTimeoutError,
   UnauthorizedDepositAmountError,
@@ -31,9 +33,15 @@ class MockWritableAccount {
   sendTransaction = vi.fn().mockResolvedValue({ hash: '0xNativeTxHash', fee: 100n });
   quoteTransfer = vi.fn().mockResolvedValue({ fee: 50n });
   quoteSendTransaction = vi.fn().mockResolvedValue({ fee: 50n });
+  getBalance = vi.fn().mockResolvedValue(10n ** 30n);
+  getTokenBalance = vi.fn().mockResolvedValue(10n ** 30n);
 }
 class WalletAccountEvm extends MockWritableAccount {}
-class WalletAccountEvmErc4337 extends MockWritableAccount {}
+class WalletAccountEvmErc4337 extends MockWritableAccount {
+  getUserOperationReceipt = vi
+    .fn()
+    .mockResolvedValue({ success: true, receipt: { transactionHash: '0xMinedTxHash' } });
+}
 class WalletAccountTronGasfree extends MockWritableAccount {}
 class WalletAccountTon extends MockWritableAccount {}
 class WalletAccountReadOnlyEvm {
@@ -743,6 +751,370 @@ describe('request timeout', () => {
     // The signal is always present; with timeoutMs 0 it just never fires.
     expect(first[1].signal).toBeInstanceOf(AbortSignal);
     expect(second[1].signal.aborted).toBe(false);
+  });
+});
+
+// ─── ProviderApiError code ────────────────────────────────────────────────────
+
+describe('ProviderApiError code', () => {
+  const failingFetch = (status: number, body: string) =>
+    vi.fn().mockResolvedValue({
+      ok: false,
+      status,
+      text: () => Promise.resolve(body),
+      json: () => Promise.reject(new Error('not json')),
+    });
+
+  it('exposes the box-api error code and puts it in the message', async () => {
+    const body = JSON.stringify({
+      success: false,
+      error: { code: 'NO_AVAILABLE_ROUTE', message: 'No route available' },
+    });
+    vi.stubGlobal('fetch', failingFetch(400, body));
+    const proto = new MoonPayTradeSwidgeProtocol(undefined, CONFIG);
+
+    const err = await proto.getSwidgeStatus('swap-xyz').catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(ProviderApiError);
+    expect((err as ProviderApiError).code).toBe('NO_AVAILABLE_ROUTE');
+    expect((err as ProviderApiError).status).toBe(400);
+    expect((err as ProviderApiError).message).toBe(
+      'SwapsXYZ /api/getStatus failed [400] NO_AVAILABLE_ROUTE'
+    );
+  });
+
+  it.each([
+    ['a non-JSON body', 'Bad Gateway'],
+    ['a body without an error', JSON.stringify({ ok: false })],
+    ['a lowercase code', JSON.stringify({ error: { code: 'no_route' } })],
+    ['a non-string code', JSON.stringify({ error: { code: 400 } })],
+    ['an over-long code', JSON.stringify({ error: { code: 'A'.repeat(65) } })],
+    ['a code with unsafe characters', JSON.stringify({ error: { code: 'X\nINJECT' } })],
+  ])('has no code and a plain message for %s', (_label, body) => {
+    const err = new ProviderApiError('/api/postSwap', 502, body);
+    expect(err.code).toBeUndefined();
+    expect(err.message).toBe('SwapsXYZ /api/postSwap failed [502]');
+  });
+
+  it('still keeps the truncated body in responseBody only', () => {
+    const body = JSON.stringify({ error: { code: 'RATE_LIMIT_EXCEEDED', message: 'x'.repeat(600) } });
+    const err = new ProviderApiError('/api/postQuote', 429, body);
+    expect(err.code).toBe('RATE_LIMIT_EXCEEDED');
+    expect(err.responseBody).toHaveLength(500);
+    expect(err.message).not.toContain('xxxx');
+  });
+});
+
+// ─── balance check ────────────────────────────────────────────────────────────
+
+describe('swidge balance check', () => {
+  const calledPaths = () =>
+    (fetch as ReturnType<typeof vi.fn>).mock.calls.map((c: unknown[]) => new URL(c[0] as string).pathname);
+
+  it('throws InsufficientBalanceError before creating the swap when a token balance is too low', async () => {
+    const account = new WalletAccountEvm();
+    account.getTokenBalance.mockResolvedValue(999_999n);
+    const proto = new MoonPayTradeSwidgeProtocol(account as never, CONFIG);
+
+    const err = await proto
+      .swidge({ fromToken: FROM_TOKEN, toToken: TO_TOKEN, fromTokenAmount: 1000000n })
+      .catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(InsufficientBalanceError);
+    expect((err as InsufficientBalanceError).required).toBe(1000000n);
+    expect((err as InsufficientBalanceError).available).toBe(999_999n);
+    expect(account.getTokenBalance).toHaveBeenCalledWith(FROM_TOKEN_ADDRESS);
+    expect(calledPaths()).not.toContain('/api/postSwap');
+    expect(account.transfer).not.toHaveBeenCalled();
+  });
+
+  it('checks the native balance for a native source', async () => {
+    const account = new WalletAccountEvm();
+    account.getBalance.mockResolvedValue(1n);
+    const proto = new MoonPayTradeSwidgeProtocol(account as never, CONFIG);
+
+    await expect(
+      proto.swidge({
+        fromToken: FROM_NATIVE,
+        toToken: TO_TOKEN,
+        fromTokenAmount: 1000000000000000000n,
+      })
+    ).rejects.toBeInstanceOf(InsufficientBalanceError);
+    expect(account.getTokenBalance).not.toHaveBeenCalled();
+    expect(calledPaths()).not.toContain('/api/postSwap');
+  });
+
+  it('proceeds when the balance exactly covers the amount', async () => {
+    const account = new WalletAccountEvm();
+    account.getTokenBalance.mockResolvedValue(1000000n);
+    const proto = new MoonPayTradeSwidgeProtocol(account as never, CONFIG);
+
+    await expect(
+      proto.swidge({ fromToken: FROM_TOKEN, toToken: TO_TOKEN, fromTokenAmount: 1000000n })
+    ).resolves.toBeDefined();
+    expect(account.transfer).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips the check, with a warning, when the balance cannot be read', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const account = new WalletAccountEvm();
+    account.getTokenBalance.mockRejectedValue(new Error('rpc down'));
+    const proto = new MoonPayTradeSwidgeProtocol(account as never, CONFIG);
+
+    await expect(
+      proto.swidge({ fromToken: FROM_TOKEN, toToken: TO_TOKEN, fromTokenAmount: 1000000n })
+    ).resolves.toBeDefined();
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
+  });
+});
+
+// ─── accountConfig ────────────────────────────────────────────────────────────
+
+describe('accountConfig', () => {
+  const accountConfig = { paymasterToken: { address: '0xPaymasterToken' } };
+
+  it('forwards accountConfig to transfer for a token deposit', async () => {
+    const account = new WalletAccountEvmErc4337();
+    account.getUserOperationReceipt.mockResolvedValue(null);
+    const proto = new MoonPayTradeSwidgeProtocol(account as never, {
+      ...CONFIG,
+      userOperationTimeoutMs: 0,
+    });
+
+    await proto.swidge(
+      { fromToken: FROM_TOKEN, toToken: TO_TOKEN, fromTokenAmount: 1000000n },
+      { accountConfig }
+    );
+
+    expect(account.transfer).toHaveBeenCalledWith(
+      { token: FROM_TOKEN_ADDRESS, recipient: '0xDepositAddress', amount: 1000000n },
+      accountConfig
+    );
+  });
+
+  it('forwards accountConfig to sendTransaction for a native deposit', async () => {
+    const account = new WalletAccountEvmErc4337();
+    const proto = new MoonPayTradeSwidgeProtocol(account as never, {
+      ...CONFIG,
+      userOperationTimeoutMs: 0,
+    });
+
+    await proto.swidge(
+      { fromToken: FROM_NATIVE, toToken: TO_TOKEN, fromTokenAmount: 1000000000000000000n },
+      { accountConfig }
+    );
+
+    expect(account.sendTransaction).toHaveBeenCalledWith(
+      { to: '0xDepositAddress', value: 1000000000000000000n },
+      accountConfig
+    );
+  });
+
+  it('calls the account with the original arguments when no accountConfig is given', async () => {
+    const account = new WalletAccountEvm();
+    const proto = new MoonPayTradeSwidgeProtocol(account as never, CONFIG);
+
+    await proto.swidge({ fromToken: FROM_TOKEN, toToken: TO_TOKEN, fromTokenAmount: 1000000n });
+
+    expect(account.transfer.mock.calls[0]).toHaveLength(1);
+  });
+
+  it('does not mix accountConfig with the fee guards', async () => {
+    const account = new WalletAccountEvm();
+    const proto = new MoonPayTradeSwidgeProtocol(account as never, CONFIG);
+
+    await expect(
+      proto.swidge(
+        { fromToken: FROM_TOKEN, toToken: TO_TOKEN, fromTokenAmount: 1000000n },
+        { maxProtocolFeeBps: 1, accountConfig }
+      )
+    ).rejects.toBeInstanceOf(FeeLimitExceededError);
+  });
+
+  it('quotes the deposit gas with accountConfig and labels the fee with the paymaster token', async () => {
+    const account = new WalletAccountEvmErc4337();
+    const proto = new MoonPayTradeSwidgeProtocol(account as never, CONFIG);
+
+    const quote = await proto.quoteSwidge(
+      { fromToken: FROM_TOKEN, toToken: TO_TOKEN, fromTokenAmount: 1000000n },
+      { accountConfig }
+    );
+
+    expect(account.quoteTransfer).toHaveBeenCalledWith(expect.anything(), accountConfig);
+    const gas = quote.fees.find((f) => f.description === 'deposit submission gas');
+    expect(gas).toStrictEqual(
+      expect.objectContaining({ amount: 50n, token: '0xPaymasterToken', included: false })
+    );
+  });
+
+  it('labels the gas fee native when sponsored or native coins are selected', async () => {
+    const account = new WalletAccountEvmErc4337();
+    const proto = new MoonPayTradeSwidgeProtocol(account as never, CONFIG);
+
+    const quote = await proto.quoteSwidge(
+      { fromToken: FROM_TOKEN, toToken: TO_TOKEN, fromTokenAmount: 1000000n },
+      { accountConfig: { ...accountConfig, useNativeCoins: true } }
+    );
+
+    const gas = quote.fees.find((f) => f.description === 'deposit submission gas');
+    expect(gas?.token).toBe('0x0000000000000000000000000000000000000000');
+  });
+
+  it('puts the paymaster token on the swidge result gas fee', async () => {
+    const account = new WalletAccountEvmErc4337();
+    const proto = new MoonPayTradeSwidgeProtocol(account as never, {
+      ...CONFIG,
+      userOperationTimeoutMs: 0,
+    });
+
+    const result = await proto.swidge(
+      { fromToken: FROM_TOKEN, toToken: TO_TOKEN, fromTokenAmount: 1000000n },
+      { accountConfig }
+    );
+
+    expect(result.fees.find((f) => f.description === 'deposit submission gas')?.token).toBe(
+      '0xPaymasterToken'
+    );
+  });
+});
+
+// ─── ERC-4337 transaction hash ────────────────────────────────────────────────
+
+describe('ERC-4337 transaction hash', () => {
+  const USER_OP_HASH = '0xNativeTxHash'; // what the mock account's sendTransaction returns
+  const TOKEN_USER_OP_HASH = '0xSourceTxHash'; // what the mock account's transfer returns
+  const mined = (success: boolean) => ({ success, receipt: { transactionHash: '0xRealTxHash' } });
+  const swidgeToken = (proto: MoonPayTradeSwidgeProtocol) =>
+    proto.swidge({ fromToken: FROM_TOKEN, toToken: TO_TOKEN, fromTokenAmount: 1000000n });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('returns the mined transaction hash instead of the user-operation hash', async () => {
+    const account = new WalletAccountEvmErc4337();
+    account.getUserOperationReceipt.mockResolvedValue(mined(true));
+    const proto = new MoonPayTradeSwidgeProtocol(account as never, CONFIG);
+
+    const result = await swidgeToken(proto);
+
+    expect(account.getUserOperationReceipt).toHaveBeenCalledWith(TOKEN_USER_OP_HASH);
+    expect(result.hash).toBe('0xRealTxHash');
+    expect(result.transactions?.[0]?.hash).toBe('0xRealTxHash');
+    expect(result.id).toBe('swap-xyz');
+  });
+
+  it('polls until the user operation is mined', async () => {
+    vi.useFakeTimers();
+    const account = new WalletAccountEvmErc4337();
+    account.getUserOperationReceipt
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(mined(true));
+    const proto = new MoonPayTradeSwidgeProtocol(account as never, CONFIG);
+
+    const pending = swidgeToken(proto);
+    await vi.advanceTimersByTimeAsync(5000);
+    const result = await pending;
+
+    expect(account.getUserOperationReceipt).toHaveBeenCalledTimes(3);
+    expect(result.hash).toBe('0xRealTxHash');
+  });
+
+  it('falls back to the user-operation hash, with a warning, when it is not mined in time', async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const account = new WalletAccountEvmErc4337();
+    account.getUserOperationReceipt.mockResolvedValue(null);
+    const proto = new MoonPayTradeSwidgeProtocol(account as never, {
+      ...CONFIG,
+      userOperationTimeoutMs: 4000,
+    });
+
+    const pending = swidgeToken(proto);
+    await vi.advanceTimersByTimeAsync(10_000);
+    const result = await pending;
+
+    expect(result.hash).toBe(TOKEN_USER_OP_HASH);
+    expect(result.id).toBe('swap-xyz');
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it('keeps polling through receipt lookup errors and still falls back', async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const account = new WalletAccountEvmErc4337();
+    account.getUserOperationReceipt.mockRejectedValue(new Error('bundler down'));
+    const proto = new MoonPayTradeSwidgeProtocol(account as never, {
+      ...CONFIG,
+      userOperationTimeoutMs: 3000,
+    });
+
+    const pending = swidgeToken(proto);
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    await expect(pending).resolves.toMatchObject({ hash: TOKEN_USER_OP_HASH });
+    warn.mockRestore();
+  });
+
+  it('throws DepositFailedError with the swap id when the user operation reverted', async () => {
+    const account = new WalletAccountEvmErc4337();
+    account.getUserOperationReceipt.mockResolvedValue(mined(false));
+    const proto = new MoonPayTradeSwidgeProtocol(account as never, CONFIG);
+
+    const err = await swidgeToken(proto).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(DepositFailedError);
+    expect((err as DepositFailedError).swapId).toBe('swap-xyz');
+    expect((err as DepositFailedError).userOpHash).toBe(TOKEN_USER_OP_HASH);
+    expect((err as DepositFailedError).transactionHash).toBe('0xRealTxHash');
+  });
+
+  it('does not wait when userOperationTimeoutMs is 0', async () => {
+    const account = new WalletAccountEvmErc4337();
+    const proto = new MoonPayTradeSwidgeProtocol(account as never, {
+      ...CONFIG,
+      userOperationTimeoutMs: 0,
+    });
+
+    const result = await swidgeToken(proto);
+
+    expect(account.getUserOperationReceipt).not.toHaveBeenCalled();
+    expect(result.hash).toBe(TOKEN_USER_OP_HASH);
+  });
+
+  it('returns the user-operation hash when the account has no getUserOperationReceipt', async () => {
+    const account = new WalletAccountEvmErc4337() as Partial<WalletAccountEvmErc4337>;
+    delete account.getUserOperationReceipt;
+    const proto = new MoonPayTradeSwidgeProtocol(account as never, CONFIG);
+
+    await expect(swidgeToken(proto)).resolves.toMatchObject({ hash: TOKEN_USER_OP_HASH });
+  });
+
+  it('works for a native deposit too', async () => {
+    const account = new WalletAccountEvmErc4337();
+    account.getUserOperationReceipt.mockResolvedValue(mined(true));
+    const proto = new MoonPayTradeSwidgeProtocol(account as never, CONFIG);
+
+    const result = await proto.swidge({
+      fromToken: FROM_NATIVE,
+      toToken: TO_TOKEN,
+      fromTokenAmount: 1000000000000000000n,
+    });
+
+    expect(account.getUserOperationReceipt).toHaveBeenCalledWith(USER_OP_HASH);
+    expect(result.hash).toBe('0xRealTxHash');
+  });
+
+  it('never queries receipts for other account kinds', async () => {
+    const account = new WalletAccountEvm();
+    const proto = new MoonPayTradeSwidgeProtocol(account as never, CONFIG);
+
+    const result = await swidgeToken(proto);
+
+    expect(result.hash).toBe(TOKEN_USER_OP_HASH);
   });
 });
 
