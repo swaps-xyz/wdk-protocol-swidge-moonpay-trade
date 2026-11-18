@@ -1,6 +1,6 @@
 {
   "name": "@moonpay/wdk-protocol-swidge-moonpay-trade",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "WDK Swidge protocol implementation for MoonPay Trade",
   "license": "Apache-2.0",
   "type": "module",
