@@ -117,6 +117,16 @@ ERC-4337 accounts read `paymasterToken`, `isSponsored`, `useNativeCoins` and the
 Gasfree reads `transferMaxFee`, Solana Gasless its paymaster overrides; other accounts ignore it. When
 a paymaster token pays the gas, the `deposit submission gas` fee is denominated in that token.
 
+How the deposit's gas is paid (native coin, paymaster token or sponsorship) is entirely the account's
+concern: the module only forwards `accountConfig`, and the deposit itself is the same plain transfer to
+the deposit address either way. Two things to keep in mind:
+
+- The `deposit submission gas` fee is labelled with a paymaster token only when `accountConfig` selects
+  it. A paymaster token set when the account was constructed is not visible to the module, so pass it
+  in `accountConfig` as well if you want the fee labelled correctly; the amount is correct either way.
+- The balance check covers the source amount only, not gas. If the paymaster token is the same token you
+  are depositing, make sure the balance covers the deposit plus the gas.
+
 ## Swap amounts, slippage and the returned hash
 
 - `swidge()` returns `toTokenAmount` from `postQuote`; `postSwap` returns fees but no amounts.
