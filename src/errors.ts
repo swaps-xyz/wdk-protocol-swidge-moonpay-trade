@@ -111,18 +111,70 @@ export class MissingChainError extends Error {
   }
 }
 
+/** Thrown when a provider API request does not complete within `timeoutMs`. */
+export class ProviderTimeoutError extends Error {
+  override readonly name = 'ProviderTimeoutError';
+  constructor(
+    public readonly endpoint: string,
+    public readonly timeoutMs: number
+  ) {
+    super(`SwapsXYZ ${endpoint} timed out after ${timeoutMs}ms`);
+  }
+}
+
+/** The provider's error code (e.g. `NO_AVAILABLE_ROUTE`) from a `{ error: { code } }` body, if valid. */
+function parseProviderErrorCode(body: string): string | undefined {
+  try {
+    const code = (JSON.parse(body) as { error?: { code?: unknown } } | null)?.error?.code;
+    return typeof code === 'string' && /^[A-Z0-9_]{1,64}$/.test(code) ? code : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Thrown when the provider API returns a non-2xx response. */
 export class ProviderApiError extends Error {
   override readonly name = 'ProviderApiError';
   /** Truncated response body — inspect this field for debugging, not error.message. */
   readonly responseBody: string;
+  /** The provider's error code (e.g. `NO_AVAILABLE_ROUTE`), when the response carries a valid one. */
+  readonly code: string | undefined;
   constructor(
     public readonly endpoint: string,
     public readonly status: number,
     body: string
   ) {
-    // Body excluded from message to prevent vendor payloads from leaking into logs.
-    super(`SwapsXYZ ${endpoint} failed [${status}]`);
+    const code = parseProviderErrorCode(body);
+    // Only the validated short code is added to the message, so vendor payloads still stay out of logs.
+    super(`SwapsXYZ ${endpoint} failed [${status}]${code ? ` ${code}` : ''}`);
+    this.code = code;
     this.responseBody = body.slice(0, 500);
+  }
+}
+
+/** Thrown before the swap is created when the account cannot cover the source amount to deposit. */
+export class InsufficientBalanceError extends Error {
+  override readonly name = 'InsufficientBalanceError';
+  constructor(
+    public readonly token: string,
+    public readonly required: bigint,
+    public readonly available: bigint
+  ) {
+    super(`Insufficient balance of ${token}: ${required} required, ${available} available`);
+  }
+}
+
+/**
+ * Thrown when an ERC-4337 deposit user operation was mined but reverted, so no funds moved. The swap
+ * was already created, so `swapId` is kept to look it up with `getSwidgeStatus`.
+ */
+export class DepositFailedError extends Error {
+  override readonly name = 'DepositFailedError';
+  constructor(
+    public readonly swapId: string,
+    public readonly userOpHash: string,
+    public readonly transactionHash: string | undefined
+  ) {
+    super(`Deposit user operation ${userOpHash} for swap ${swapId} was mined but reverted`);
   }
 }

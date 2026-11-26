@@ -1,6 +1,6 @@
 {
   "name": "@moonpay/wdk-protocol-swidge-moonpay-trade",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "WDK Swidge protocol implementation for MoonPay Trade",
   "license": "Apache-2.0",
   "type": "module",
@@ -43,11 +43,11 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@tetherto/wdk-wallet": "1.0.0-beta.16",
     "bare-node-runtime": "^1.5.0",
     "bignumber.js": "^11.1.5"
   },
   "peerDependencies": {
+    "@tetherto/wdk-wallet": "^1.0.0-beta.16",
     "@tetherto/wdk-wallet-btc": ">=1.0.0-beta.5",
     "@tetherto/wdk-wallet-evm": ">=1.0.0-beta.8",
     "@tetherto/wdk-wallet-evm-erc-4337": ">=1.0.0-beta.5",
@@ -84,6 +84,7 @@
     }
   },
   "devDependencies": {
+    "@tetherto/wdk-wallet": "1.0.0-beta.16",
     "@tetherto/wdk-wallet-btc": "^1.0.0-beta.11",
     "@tetherto/wdk-wallet-evm": "^1.0.0-beta.15",
     "@tetherto/wdk-wallet-evm-erc-4337": "^1.0.0-beta.12",

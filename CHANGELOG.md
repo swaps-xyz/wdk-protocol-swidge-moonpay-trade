@@ -7,14 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-11-18
+
+### Fixed
+- `swidge()` now sends `slippage` in integer basis points when it creates the swap. It previously sent the fraction used for quoting (`0.005`), which was read as ~0 bps; Flashnet rejects anything below 10 bps, so routes served only by Flashnet (e.g. BTC to Plasma USDT0) failed with `NO_AVAILABLE_ROUTE`.
+- `swidge()` result fees now come from the swap that was created (the fees actually charged) instead of the quote, which reports a network fee of 0 on some routes. They are parsed, and checked against `maxProtocolFeeBps` / `maxNetworkFeeBps`, before the deposit is submitted.
+
+### Added
+- `accountConfig` per-call option on `swidge()` / `quoteSwidge()`, forwarded as the second argument of the account's `transfer` / `sendTransaction` and gas quotes (e.g. `{ paymasterToken: { address } }` on ERC-4337). A paymaster token is reflected as the token of the `deposit submission gas` fee.
+- `ProviderApiError.code`: the provider error code (e.g. `NO_AVAILABLE_ROUTE`) parsed from the response body and appended to the message.
+- `swidge()` checks the source balance before creating the swap and throws `InsufficientBalanceError` (skipped if the balance cannot be read; gas is not included).
+- ERC-4337: `swidge()` waits for the deposit user operation (up to `userOperationTimeoutMs`, default 60 s) and returns the real transaction hash instead of the user-operation hash, falling back to the user-operation hash on timeout. A mined-but-reverted operation throws `DepositFailedError`.
+- `timeoutMs` config option (default 30 s, `0` disables) and `ProviderTimeoutError`: every SwapsXYZ request, including reading the response body, now aborts after the timeout instead of hanging.
+- README section documenting amounts, slippage, the returned `hash` on ERC-4337 accounts, the decimals fallback, and retry guidance.
+- `npm run test:bare` (`examples/bare-smoke.mjs`) — an automated smoke test that loads the module through the `bare` export condition under the actual Bare interpreter (`bare` devDependency), so Bare compatibility is a repeatable one-command check instead of a manual spike.
+- Dedicated unit tests for `formatBaseUnitsToDecimal` / `parseDecimalFeeToBaseUnits` (rounding boundary, negatives, large 18-decimal amounts, malformed input).
+
 ### Changed
+- `@tetherto/wdk-wallet` moved from an exact `1.0.0-beta.16` dependency to a `^1.0.0-beta.16` peer dependency (still pinned as a dev dependency), so consumers can run a newer compatible beta (e.g. beta.19) without a duplicate nested copy. Consumers must now install `@tetherto/wdk-wallet` themselves (any WDK wallet package already depends on it).
+- Tokens missing from the provider token list now fall back to the chain's standard decimals (Bitcoin 8, Tron 6, TON 9, Solana 9, otherwise 18) instead of always 18.
 - Dropped the `viem` dependency: base-unit/decimal conversions now use `bignumber.js` (dependency-free, pure JS), so the module carries no `node:crypto` transitive import (via `@noble/hashes`) that Bare cannot resolve.
 - `SwidgeFee.token` (in both `quoteSwidge` and `swidge` results) is now the plain contract address; the chain is already carried by `SwidgeFee.chain`, so the `"<chainId>:<address>"` prefix was redundant.
 - `examples/e2e.mjs` now imports the built `dist/index.mjs` dynamically and exits with a clear message if `npm run build` was not run first (previously imported the wrong, unbuilt `dist/index.js` path).
-
-### Added
-- `npm run test:bare` (`examples/bare-smoke.mjs`) — an automated smoke test that loads the module through the `bare` export condition under the actual Bare interpreter (`bare` devDependency), so Bare compatibility is a repeatable one-command check instead of a manual spike.
-- Dedicated unit tests for `formatBaseUnitsToDecimal` / `parseDecimalFeeToBaseUnits` (rounding boundary, negatives, large 18-decimal amounts, malformed input).
 
 ## [0.2.0] - 2026-07-22
 

@@ -16,6 +16,7 @@
 import {
   formatBaseUnitsToDecimal,
   parseDecimalFeeToBaseUnits,
+  standardDecimals,
 } from './mappers.js';
 // Concrete WDK wallet accounts, imported as types only (packages are optional peerDependencies).
 import type { WalletAccountBtc, WalletAccountReadOnlyBtc } from '@tetherto/wdk-wallet-btc';
@@ -56,9 +57,12 @@ import {
 } from './account-kind.js';
 import {
   AccountRequiredError,
+  DepositFailedError,
   FeeLimitExceededError,
+  InsufficientBalanceError,
   MinAmountOutNotMetError,
   ProviderApiError,
+  ProviderTimeoutError,
   UnauthorizedDepositAmountError,
   UnsupportedDepositError,
 } from './errors.js';
@@ -115,8 +119,61 @@ export type SwidgeReadOnlyAccount =
 
 const DEFAULT_BASE_URL = 'https://api-v2.swaps.xyz';
 const DEFAULT_SLIPPAGE = 0.005; // 50 bps
-const DEFAULT_DECIMALS = 18; // fallback for unknown tokens
 const DEFAULT_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const DEFAULT_TIMEOUT_MS = 30_000;
+const DEFAULT_USER_OPERATION_TIMEOUT_MS = 60_000;
+const USER_OPERATION_POLL_MS = 1_500;
+
+/**
+ * Per-call options for `swidge` / `quoteSwidge`: the standard WDK fee guards plus `accountConfig`,
+ * forwarded as-is to the account's `transfer` / `sendTransaction` (and their gas quotes) as the
+ * second argument. ERC-4337 accounts read it for `paymasterToken`, `isSponsored`, `useNativeCoins`
+ * and the max-fee options; Tron Gasfree reads `transferMaxFee`; Solana Gasless its paymaster
+ * overrides. Other accounts ignore it.
+ */
+export type MoonPaySwidgeConfig = SwidgeProtocolConfig & {
+  accountConfig?: Record<string, unknown>;
+};
+
+type AccountConfig = Record<string, unknown>;
+
+// The base IWalletAccount types take no config; the ERC-4337 and gasless accounts do.
+type ConfigurableAccount = IWalletAccount & {
+  transfer(
+    options: Parameters<IWalletAccount['transfer']>[0],
+    config?: AccountConfig
+  ): ReturnType<IWalletAccount['transfer']>;
+  sendTransaction(
+    tx: Parameters<IWalletAccount['sendTransaction']>[0],
+    config?: AccountConfig
+  ): ReturnType<IWalletAccount['sendTransaction']>;
+  quoteTransfer(
+    options: Parameters<IWalletAccount['quoteTransfer']>[0],
+    config?: AccountConfig
+  ): ReturnType<IWalletAccount['quoteTransfer']>;
+  quoteSendTransaction(
+    tx: Parameters<IWalletAccount['quoteSendTransaction']>[0],
+    config?: AccountConfig
+  ): ReturnType<IWalletAccount['quoteSendTransaction']>;
+};
+
+/** Token an ERC-4337 account pays the deposit gas in, when `accountConfig` selects a paymaster token. */
+function paymasterGasToken(
+  kind: AccountKind | null,
+  accountConfig: AccountConfig | undefined
+): string | undefined {
+  if (kind !== 'evm-4337' || !accountConfig) return undefined;
+  if (accountConfig.isSponsored === true || accountConfig.useNativeCoins === true) return undefined;
+  const address = (accountConfig.paymasterToken as { address?: unknown } | undefined)?.address;
+  return typeof address === 'string' ? address : undefined;
+}
+
+interface UserOperationReceipt {
+  success?: unknown;
+  receipt?: { transactionHash?: unknown } | null;
+}
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** Configuration passed to the MoonPayTradeSwidgeProtocol constructor. */
 export interface MoonPayTradeConfig {
@@ -143,6 +200,19 @@ export interface MoonPayTradeConfig {
    * @default 600000 (10 minutes)
    */
   cacheTtlMs?: number;
+  /**
+   * Per-request timeout in milliseconds for every SwapsXYZ call (covers reading the response body).
+   * Set to 0 to disable.
+   * @default 30000 (30 seconds)
+   */
+  timeoutMs?: number;
+  /**
+   * How long `swidge` waits, on ERC-4337 accounts, for the deposit user operation to be mined so it
+   * can return the real transaction hash instead of the user-operation hash. On timeout the
+   * user-operation hash is returned. Set to 0 to skip waiting.
+   * @default 60000 (60 seconds)
+   */
+  userOperationTimeoutMs?: number;
 }
 
 /**
@@ -180,6 +250,8 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
   readonly #maxProtocolFeeBps: bigint | undefined;
   readonly #maxNetworkFeeBps: bigint | undefined;
   readonly #cacheTtlMs: number;
+  readonly #timeoutMs: number;
+  readonly #userOperationTimeoutMs: number;
   // Per-instance token/chain list caches (keyed by chainId / a fixed chains key). Concurrent
   // requests on a cold cache may double-fetch; add a mutex if that ever matters.
   readonly #tokenCache = new Map<number, { data: GetTokenListItem[]; exp: number }>();
@@ -215,6 +287,9 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
     this.#maxNetworkFeeBps =
       config.maxNetworkFeeBps !== undefined ? BigInt(config.maxNetworkFeeBps) : undefined;
     this.#cacheTtlMs = config.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
+    this.#timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.#userOperationTimeoutMs =
+      config.userOperationTimeoutMs ?? DEFAULT_USER_OPERATION_TIMEOUT_MS;
   }
 
   /** Clear this instance's token/chain caches. Useful in tests or to force a refresh. */
@@ -223,33 +298,37 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
     this.#chainCache.clear();
   }
 
-  async #get<T>(path: string, params: Record<string, string>): Promise<T> {
-    const url = new URL(path, this.#baseUrl);
-    for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
-    const res = await fetch(url.toString(), {
-      headers: { 'x-api-key': this.#apiKey },
-    });
-    if (!res.ok) {
-      const body = await res.text().catch(() => '');
-      throw new ProviderApiError(path, res.status, body);
+  /** fetch + parse JSON, aborting the whole exchange (including the body read) after `timeoutMs`. */
+  async #request<T>(path: string, url: string, init: RequestInit): Promise<T> {
+    const controller = new AbortController();
+    const timer = this.#timeoutMs > 0 ? setTimeout(() => controller.abort(), this.#timeoutMs) : undefined;
+    try {
+      const res = await fetch(url, { ...init, signal: controller.signal });
+      if (!res.ok) {
+        const body = await res.text().catch(() => '');
+        throw new ProviderApiError(path, res.status, body);
+      }
+      return (await res.json()) as T;
+    } catch (err) {
+      if (controller.signal.aborted) throw new ProviderTimeoutError(path, this.#timeoutMs);
+      throw err;
+    } finally {
+      clearTimeout(timer);
     }
-    return res.json() as Promise<T>;
   }
 
-  async #post<T>(path: string, body: unknown): Promise<T> {
-    const res = await fetch(`${this.#baseUrl}${path}`, {
+  #get<T>(path: string, params: Record<string, string>): Promise<T> {
+    const url = new URL(path, this.#baseUrl);
+    for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
+    return this.#request<T>(path, url.toString(), { headers: { 'x-api-key': this.#apiKey } });
+  }
+
+  #post<T>(path: string, body: unknown): Promise<T> {
+    return this.#request<T>(path, `${this.#baseUrl}${path}`, {
       method: 'POST',
-      headers: {
-        'x-api-key': this.#apiKey,
-        'Content-Type': 'application/json',
-      },
+      headers: { 'x-api-key': this.#apiKey, 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
-    if (!res.ok) {
-      const text = await res.text().catch(() => '');
-      throw new ProviderApiError(path, res.status, text);
-    }
-    return res.json() as Promise<T>;
   }
 
   async #getTokenList(chainId: number): Promise<GetTokenListItem[]> {
@@ -266,7 +345,8 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
 
   /**
    * Returns the decimals and native flag for a token on a given chain.
-   * Falls back to 18 decimals / non-native if the token is not found.
+   * Falls back to the chain's standard decimals (see `standardDecimals`) / non-native if the token
+   * is not found.
    */
   async #fetchTokenInfo(
     chainId: number,
@@ -275,12 +355,12 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
     const tokens = await this.#getTokenList(chainId);
     const normalizedAddress = address.toLowerCase();
     const token = tokens.find((t) => t.address.toLowerCase() === normalizedAddress);
-    return { decimals: token?.decimals ?? DEFAULT_DECIMALS, isNative: token?.isNative ?? false };
+    return { decimals: token?.decimals ?? standardDecimals(chainId), isNative: token?.isNative ?? false };
   }
 
   /**
    * Returns the decimal precision for a token on a given chain.
-   * Falls back to 18 decimals if the token is not found.
+   * Falls back to the chain's standard decimals if the token is not found.
    */
   async #fetchTokenDecimals(chainId: number, address: string): Promise<number> {
     return (await this.#fetchTokenInfo(chainId, address)).decimals;
@@ -295,13 +375,22 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
     account: NonNullable<MaybeWalletAccount>,
     srcChainId: number,
     srcToken: string,
-    amount: bigint
+    amount: bigint,
+    accountConfig?: AccountConfig
   ): Promise<bigint> {
     const sender = await account.getAddress();
     const { isNative } = await this.#fetchTokenInfo(srcChainId, srcToken);
+    const configurable = account as ConfigurableAccount;
     const quoted = isNative
-      ? await account.quoteSendTransaction({ to: sender, value: amount })
-      : await account.quoteTransfer({ token: srcToken, recipient: sender, amount });
+      ? accountConfig
+        ? await configurable.quoteSendTransaction({ to: sender, value: amount }, accountConfig)
+        : await account.quoteSendTransaction({ to: sender, value: amount })
+      : accountConfig
+        ? await configurable.quoteTransfer(
+            { token: srcToken, recipient: sender, amount },
+            accountConfig
+          )
+        : await account.quoteTransfer({ token: srcToken, recipient: sender, amount });
     return BigInt(quoted.fee ?? 0n);
   }
 
@@ -364,7 +453,11 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
     };
   }
 
-  /** POST /api/postSwap to create the swap and obtain the deposit address. */
+  /**
+   * POST /api/postSwap to create the swap and obtain the deposit address. `slippage` is a fraction
+   * (0.005 = 0.5%) like postQuote's, but postSwap takes integer basis points, so convert: sending
+   * the fraction as-is reads as ~0 bps, which Flashnet rejects (minimum 10 bps).
+   */
   async #createSwap(params: {
     quoteId: string;
     senderAddress: string;
@@ -377,7 +470,7 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
       senderAddress: params.senderAddress,
       receiverAddress: params.recipient,
       ...(params.refundAddress ? { refundAddress: params.refundAddress } : {}),
-      slippage: params.slippage,
+      slippage: Math.round(params.slippage * 10000),
     });
   }
 
@@ -423,6 +516,72 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
   }
 
   /**
+   * Reject before the swap is created when the account cannot cover the source amount, so an
+   * underfunded deposit does not allocate a swap first. Best-effort: if the balance cannot be read the
+   * check is skipped and the deposit fails later as it did before. Gas is not included.
+   */
+  async #assertSufficientBalance(
+    account: IWalletAccount,
+    srcToken: string,
+    isNative: boolean,
+    amount: bigint
+  ): Promise<void> {
+    let balance: bigint;
+    try {
+      balance = BigInt(isNative ? await account.getBalance() : await account.getTokenBalance(srcToken));
+    } catch (err) {
+      console.warn(
+        `[wdk-protocol-swidge-moonpay-trade] balance check failed for ${srcToken}; skipping it:`,
+        err
+      );
+      return;
+    }
+    if (balance < amount) throw new InsufficientBalanceError(srcToken, amount, balance);
+  }
+
+  /**
+   * ERC-4337 accounts return the user-operation hash. Wait (up to `userOperationTimeoutMs`) for the
+   * operation to be mined and return the real transaction hash. Never throws once funds have moved
+   * except for a mined-but-reverted operation: any lookup problem or timeout falls back to the
+   * user-operation hash.
+   */
+  async #resolveTransactionHash(
+    account: IWalletAccount,
+    kind: AccountKind | null,
+    userOpHash: string,
+    swapId: string
+  ): Promise<string> {
+    if (kind !== 'evm-4337' || this.#userOperationTimeoutMs <= 0) return userOpHash;
+    const getReceipt = (
+      account as { getUserOperationReceipt?: (hash: string) => Promise<UserOperationReceipt | null> }
+    ).getUserOperationReceipt;
+    if (typeof getReceipt !== 'function') return userOpHash;
+
+    const deadline = Date.now() + this.#userOperationTimeoutMs;
+    while (true) {
+      let result: UserOperationReceipt | null = null;
+      try {
+        result = await getReceipt.call(account, userOpHash);
+      } catch {
+        // A failed lookup is treated as "not mined yet" and retried until the deadline.
+      }
+      if (result) {
+        const txHash = result.receipt?.transactionHash;
+        const transactionHash = typeof txHash === 'string' ? txHash : undefined;
+        if (result.success === false) throw new DepositFailedError(swapId, userOpHash, transactionHash);
+        if (transactionHash) return transactionHash;
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      await sleep(Math.min(USER_OPERATION_POLL_MS, remaining));
+    }
+    console.warn(
+      `[wdk-protocol-swidge-moonpay-trade] user operation ${userOpHash} not mined within ${this.#userOperationTimeoutMs}ms; returning its hash instead of the transaction hash`
+    );
+    return userOpHash;
+  }
+
+  /**
    * Submit the source-token deposit to the deposit address using the account's own primitives, and
    * return the on-chain hash plus the gas the account paid. Native coins go via `sendTransaction`
    * ({ to, value }; TON carries the memo in `body`); tokens via `transfer`. `transfer` cannot carry
@@ -435,8 +594,10 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
     isNative: boolean;
     amount: bigint;
     deposit: PostSwapResponse;
+    accountConfig?: AccountConfig;
   }): Promise<{ hash: string; fee: bigint }> {
-    const { account, kind, srcToken, isNative, amount, deposit } = params;
+    const { account, kind, srcToken, isNative, amount, deposit, accountConfig } = params;
+    const configurable = account as ConfigurableAccount;
     const memo = deposit.depositAddressMemo;
 
     if (isNative) {
@@ -447,16 +608,17 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
         value: amount,
         ...(kind === 'ton' && memo ? { body: memo } : {}),
       };
-      const { hash, fee } = await account.sendTransaction(tx);
+      const { hash, fee } = accountConfig
+        ? await configurable.sendTransaction(tx, accountConfig)
+        : await account.sendTransaction(tx);
       return { hash, fee: BigInt(fee ?? 0n) };
     }
 
     if (memo) throw new UnsupportedDepositError(deposit.depositAddress);
-    const { hash, fee } = await account.transfer({
-      token: srcToken,
-      recipient: deposit.depositAddress,
-      amount,
-    });
+    const transferOptions = { token: srcToken, recipient: deposit.depositAddress, amount };
+    const { hash, fee } = accountConfig
+      ? await configurable.transfer(transferOptions, accountConfig)
+      : await account.transfer(transferOptions);
     return { hash, fee: BigInt(fee ?? 0n) };
   }
 
@@ -468,12 +630,23 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
     quote: SwidgeQuote,
     srcChainId: number,
     srcToken: string,
-    tokenLabel: string
+    tokenLabel: string,
+    accountConfig?: AccountConfig
   ): Promise<void> {
     if (!this._account) return;
     try {
-      const gas = await this.#estimateDepositGas(this._account, srcChainId, srcToken, quote.fromTokenAmount);
-      const gasFee = nativeGasFee(srcChainId, gas);
+      const gas = await this.#estimateDepositGas(
+        this._account,
+        srcChainId,
+        srcToken,
+        quote.fromTokenAmount,
+        accountConfig
+      );
+      const gasFee = nativeGasFee(
+        srcChainId,
+        gas,
+        paymasterGasToken(accountKind(this._account), accountConfig)
+      );
       if (gasFee) quote.fees.push(gasFee);
     } catch (err) {
       console.warn(
@@ -489,13 +662,17 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
    * Can be called without a wallet account.
    *
    * @param options - Source/destination tokens, amount, and optional routing hints.
+   * @param config - Optional; only `accountConfig` is used, for the deposit gas estimate.
    * @returns Quote including `fromTokenAmount`, `toTokenAmount`, `toTokenAmountMin`, and
    *   a non-empty `fees` array.
    * @throws {InvalidTokenIdError} If a `"<chainId>:<address>"` token is malformed.
    * @throws {MissingChainError} If a plain-address token has no resolvable chain (fromChain/toChain).
    * @throws {ProviderApiError} If the SwapsXYZ API request fails.
    */
-  override async quoteSwidge(options: MoonPayTradeSwidgeOptions): Promise<SwidgeQuote> {
+  override async quoteSwidge(
+    options: MoonPayTradeSwidgeOptions,
+    config?: MoonPaySwidgeConfig
+  ): Promise<SwidgeQuote> {
     const route = this.#resolveRoute(options);
     const exactIn = options.fromTokenAmount !== undefined;
 
@@ -509,7 +686,13 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
     });
 
     const quote = toSwidgeQuote(response);
-    await this.#appendGasEstimate(quote, route.srcChainId, route.srcToken, options.fromToken);
+    await this.#appendGasEstimate(
+      quote,
+      route.srcChainId,
+      route.srcToken,
+      options.fromToken,
+      config?.accountConfig
+    );
     return quote;
   }
 
@@ -524,10 +707,15 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
    * GET /api/getTokenList and cached to convert WDK base-unit amounts ↔ postQuote's decimals.
    *
    * @param options - Same shape as `quoteSwidge`. No quote object is accepted.
-   * @param config - Optional per-call fee overrides.
-   * @returns Execution result including `id` (swapId) for `getSwidgeStatus` and `hash`
-   *   (the on-chain source-deposit transaction hash).
+   * @param config - Optional per-call fee overrides, and `accountConfig` forwarded to the account's
+   *   `transfer` / `sendTransaction` (e.g. `{ paymasterToken: { address } }` on ERC-4337).
+   * @returns Execution result including `id` (swapId) for `getSwidgeStatus` and `hash` (the on-chain
+   *   source-deposit transaction hash; on ERC-4337 accounts the transaction hash once the user
+   *   operation is mined, or the user-operation hash if that takes longer than
+   *   `userOperationTimeoutMs`).
    * @throws {AccountRequiredError} If no account or a read-only account was given at construction.
+   * @throws {InsufficientBalanceError} If the account cannot cover the source amount.
+   * @throws {DepositFailedError} If an ERC-4337 deposit user operation was mined but reverted.
    * @throws {FeeLimitExceededError} If a fee guard is exceeded.
    * @throws {UnsupportedDepositError} If the deposit address requires a memo/tag we cannot send.
    * @throws {InvalidTokenIdError} If a `"<chainId>:<address>"` token is malformed.
@@ -536,7 +724,7 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
    */
   override async swidge(
     options: MoonPayTradeSwidgeOptions,
-    config?: SwidgeProtocolConfig
+    config?: MoonPaySwidgeConfig
   ): Promise<SwidgeResult> {
     // Require a writable concrete account (read-only/absent/unrecognised is rejected). The typed
     // guard narrows `this._account` to the primitives the deposit is submitted with.
@@ -586,6 +774,9 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
       throw new UnauthorizedDepositAmountError(BigInt(rawAmount), amounts.amount);
     }
 
+    // Fail before allocating a swap if the account cannot cover the deposit.
+    await this.#assertSufficientBalance(account, route.srcToken, fromInfo.isNative, amounts.amount);
+
     // 3. Create the swap (deposit address), submit the deposit, and assemble the result.
     const swap = await this.#createSwap({
       quoteId,
@@ -594,15 +785,36 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
       slippage,
       refundAddress: options.refundAddress,
     });
-    const { hash, fee } = await this.#submitDeposit({
+    // postSwap re-prices the fees (e.g. alt-vm routes quote bridgeFee 0, then report the real one),
+    // so report those. Parsed before the deposit so a malformed value cannot throw after funds move.
+    const settled: ParsedQuoteAmounts = {
+      ...amounts,
+      applicationFee: parseDecimalFeeToBaseUnits(swap.applicationFee, fromDecimals),
+      protocolFee: parseDecimalFeeToBaseUnits(swap.protocolFee, fromDecimals),
+      bridgeFee: parseDecimalFeeToBaseUnits(swap.bridgeFee, fromDecimals),
+    };
+    // The fee guards ran on the quote; postSwap can report higher fees, so enforce them again before
+    // any funds move. The swap is already created at this point and simply expires unfunded.
+    this.#assertFeeLimits(settled, exactIn ? BigInt(rawAmount) : amounts.amount, config);
+    const { hash: submittedHash, fee } = await this.#submitDeposit({
       account,
       kind,
       srcToken: route.srcToken,
       isNative: fromInfo.isNative,
       amount: amounts.amount,
       deposit: swap,
+      accountConfig: config?.accountConfig,
     });
-    return toSwidgeResult(swap, route.srcChainId, route.srcToken, amounts, hash, fee);
+    const hash = await this.#resolveTransactionHash(account, kind, submittedHash, swap.swapId);
+    return toSwidgeResult(
+      swap,
+      route.srcChainId,
+      route.srcToken,
+      settled,
+      hash,
+      fee,
+      paymasterGasToken(kind, config?.accountConfig)
+    );
   }
 
   /**

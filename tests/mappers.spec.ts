@@ -5,12 +5,29 @@ import {
   parseDecimalFeeToBaseUnits,
   parseTokenId,
   resolveToken,
+  standardDecimals,
   toSwidgeQuote,
   toSwidgeResult,
   toSwidgeStatusResult,
   toSwidgeSupportedChain,
   toSwidgeSupportedToken,
 } from '../src/mappers.js';
+
+// ─── standardDecimals ─────────────────────────────────────────────────────────
+
+describe('standardDecimals', () => {
+  it('returns the native decimals of each non-EVM chain', () => {
+    expect(standardDecimals(999000313)).toBe(8); // Bitcoin
+    expect(standardDecimals(728126428)).toBe(6); // Tron
+    expect(standardDecimals(999000337)).toBe(9); // TON
+    expect(standardDecimals(1399811149)).toBe(9); // Solana
+  });
+
+  it('defaults to 18 for EVM chains', () => {
+    expect(standardDecimals(1)).toBe(18);
+    expect(standardDecimals(9745)).toBe(18); // Plasma
+  });
+});
 
 // ─── formatBaseUnitsToDecimal ─────────────────────────────────────────────────
 
