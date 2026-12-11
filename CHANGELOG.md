@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- GET requests now keep the path of a custom `baseUrl` (e.g. `https://proxy.example/moonpay_trade`). They previously resolved `/api/...` against the host root and dropped the path, while POST requests kept it.
+
 ## [0.3.0] - 2026-11-18
 
 ### Fixed

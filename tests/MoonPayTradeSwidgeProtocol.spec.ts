@@ -800,6 +800,24 @@ describe('request timeout', () => {
   });
 });
 
+// ─── baseUrl ──────────────────────────────────────────────────────────────────
+
+describe('baseUrl', () => {
+  it.each([
+    ['without a trailing slash', 'https://proxy.example/moonpay_trade'],
+    ['with a trailing slash', 'https://proxy.example/moonpay_trade/'],
+  ])('keeps the base URL path on GET requests %s', async (_, baseUrl) => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve(mockStatusResponse) })
+    );
+    const proto = new MoonPayTradeSwidgeProtocol(undefined, { ...CONFIG, baseUrl });
+    await proto.getSwidgeStatus('swap-xyz');
+    const [url] = (fetch as ReturnType<typeof vi.fn>).mock.calls[0];
+    expect(new URL(url).pathname).toBe('/moonpay_trade/api/getStatus');
+  });
+});
+
 // ─── ProviderApiError code ────────────────────────────────────────────────────
 
 describe('ProviderApiError code', () => {
