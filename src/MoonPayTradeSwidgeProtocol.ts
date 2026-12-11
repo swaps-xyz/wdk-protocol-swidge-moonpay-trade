@@ -318,7 +318,8 @@ export default class MoonPayTradeSwidgeProtocol extends SwidgeProtocol {
   }
 
   #get<T>(path: string, params: Record<string, string>): Promise<T> {
-    const url = new URL(path, this.#baseUrl);
+    // Concatenate rather than resolve: new URL('/api/...', base) would drop any path on baseUrl.
+    const url = new URL(`${this.#baseUrl}${path}`);
     for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
     return this.#request<T>(path, url.toString(), { headers: { 'x-api-key': this.#apiKey } });
   }
